@@ -15,7 +15,15 @@ def selftest() -> int:
     from rpa_robot.picker import Scene
 
     scene = Scene.capture()
-    return 0 if scene.img.width > 0 and scene.wins else 3
+    if scene.img.width <= 0:
+        return 3
+    from rpa_robot.picker_web import WebPicker
+
+    web = WebPicker(headless=True)  # Playwright внутри сборки + Edge или Chrome на компьютере
+    web.open("data:text/html,<button id=ok>OK</button>")
+    found = web.test("#ok")["count"]
+    web.close()
+    return 0 if found == 1 else 4
 
 
 if __name__ == "__main__":
