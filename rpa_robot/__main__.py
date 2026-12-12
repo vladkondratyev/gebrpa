@@ -68,6 +68,11 @@ def main() -> int:
     rd.add_argument("--token", default=os.environ.get("RPA_TOKEN", ""))
     rd.add_argument("--name", default="Записанный процесс (окна)")
 
+    pk = sub.add_parser("pick", help="выбор элементов мышью на этом компьютере для дизайнера")
+    pk.add_argument("--server", default=os.environ.get("RPA_SERVER", "http://localhost:8000"))
+    pk.add_argument("--code", default="", help="код из дизайнера: блок → «Указать на экране» → «Мой компьютер»; "
+                                               "без кода откроется окно подключения")
+
     se = sub.add_parser("session", help="Windows: автовход и живой рабочий стол для фонового робота на ВМ")
     se.add_argument("action", choices=["status", "setup", "console"])
     se.add_argument("--user", help="пользователь робота (setup, console)")
@@ -93,6 +98,10 @@ def main() -> int:
         from .winsession import main as session_main
 
         return session_main(args)
+    if args.cmd == "pick":
+        from .picker import main as pick_main
+
+        return pick_main(args)
     if args.cmd == "record-desktop":
         from .desktop_recorder import main as record_desktop_main
 

@@ -15,7 +15,7 @@ import httpx
 
 from rpa_engine import Context, run_process
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 log = logging.getLogger("rpa.robot")
 
 
@@ -108,6 +108,11 @@ class Agent:
             try:
                 r = self.http.post("/api/agent/claim", json={"name": self.name})
                 if r.status_code == 204:
+                    if r.headers.get("X-GebRPA-Pick"):  # «Указать на экране» в дизайнере
+                        from .picker import PickSession
+
+                        PickSession(self.http, r.headers["X-GebRPA-Pick"]).run()
+                        continue
                     self.stop_event.wait(self.poll_interval)
                     continue
                 r.raise_for_status()

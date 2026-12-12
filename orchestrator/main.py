@@ -406,7 +406,10 @@ def claim(body: ClaimIn, db: Session = Depends(get_session)) -> Response:
     db.commit()
     job = services.claim_job(db, robot)
     if job is None:
-        return Response(status_code=204)
+        from .picker import pending_for_robot
+
+        sid = pending_for_robot(robot.name)  # робот свободен — может показать окно выбора элемента
+        return Response(status_code=204, headers={"X-GebRPA-Pick": sid} if sid else None)
     try:
         return _json(services.job_payload(db, job))
     except Exception as exc:  # запуск уже помечен упавшим с причиной (например, Vault недоступен)
@@ -470,6 +473,7 @@ from .privacy import for_storage, router as privacy_router  # noqa: E402
 from .assist import router as assist_router  # noqa: E402
 from .releases import router as releases_router  # noqa: E402
 from .backup import router as backup_router  # noqa: E402
+from .picker import router as picker_router  # noqa: E402
 
 app.include_router(extra_router)
 app.include_router(privacy_router)
@@ -484,6 +488,7 @@ app.include_router(remote_debug_router)
 app.include_router(marketplace_router)
 app.include_router(oauth_router)
 app.include_router(discovery_router)
+app.include_router(picker_router)
 
 # ---------------------------------------------------------------- веб-интерфейс
 if FRONTEND_DIST.exists():

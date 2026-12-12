@@ -19,11 +19,11 @@ jobs:
           cache: pip
       - name: Зависимости
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libxmlsec1-dev pkg-config
-          pip install -r requirements.txt pytest python3-saml pypdf python-docx
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libxmlsec1-dev pkg-config xvfb
+          pip install -r requirements.txt pytest python3-saml pypdf python-docx opencv-python-headless numpy pillow
           python -m playwright install --with-deps chromium
       - name: Тесты
-        run: python -m pytest -q tests
+        run: xvfb-run -a python -m pytest -q tests
 
   frontend:
     runs-on: ubuntu-24.04

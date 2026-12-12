@@ -113,6 +113,28 @@ EXPLAIN_SYSTEM = """Ты — опытный разработчик RPA-проц�
 "confidence": "высокая|средняя|низкая"}"""
 
 
+def hide_images(value: Any, images: Dict[str, str]) -> Any:
+    """Образцы с экрана (data:image/…) в модель не отправляем: это лишние данные и сотни килобайт запроса.
+    Вместо них — метки [[image:1]], restore_images() вернёт картинки в ответ."""
+    if isinstance(value, dict):
+        return {k: hide_images(v, images) for k, v in value.items()}
+    if isinstance(value, list):
+        return [hide_images(v, images) for v in value]
+    if isinstance(value, str) and value.startswith("data:image/"):
+        key = f"[[image:{len(images) + 1}]]"
+        images[key] = value
+        return key
+    return value
+
+
+def restore_images(value: Any, images: Dict[str, str]) -> Any:
+    if isinstance(value, dict):
+        return {k: restore_images(v, images) for k, v in value.items()}
+    if isinstance(value, list):
+        return [restore_images(v, images) for v in value]
+    return images.get(value.strip(), value) if isinstance(value, str) else value
+
+
 def explain_job(db: Session, job: Job, use_ai: bool = True) -> Dict[str, Any]:
     if job.status != "failed":
         raise HTTPException(422, "Разбирать можно только упавший запуск")
@@ -132,9 +154,10 @@ def explain_job(db: Session, job: Job, use_ai: bool = True) -> Dict[str, Any]:
             out["fix"] = ("Откройте блок в дизайнере и пройдите процесс в отладчике до этого шага; подключите модель ИИ "
                           "в «Моделях ИИ» — тогда разбор будет подробнее.")
         return out
+    images: Dict[str, str] = {}
     ctx = {"process": job.process_name, "failed_block": {"id": job.failed_node, "type": node["type"] if node else None,
                                                          "label": node.get("label") if node else None,
-                                                         "params": mask_obj(node.get("params", {}), True) if node else None,
+                                                         "params": mask_obj(hide_images(node.get("params", {}), images), True) if node else None,
                                                          "description": block.get("description", ""),
                                                          "params_schema": [{"name": p["name"], "title": p.get("title"),
                                                                             "kind": p.get("kind"), "required": p.get("required")}
@@ -153,7 +176,7 @@ def explain_job(db: Session, job: Job, use_ai: bool = True) -> Dict[str, Any]:
     if isinstance(data, dict) and data.get("cause"):
         allowed = {p["name"] for p in block.get("params", [])}
         params = data.get("params") if isinstance(data.get("params"), dict) else None
-        params = {k: v for k, v in (params or {}).items() if k in allowed} or None
+        params = {k: restore_images(v, images) for k, v in (params or {}).items() if k in allowed} or None
         out.update(source="ai", cause=str(data["cause"])[:2000], fix=str(data.get("fix") or out["fix"])[:2000],
                    params=params, confidence=str(data.get("confidence") or "")[:20])
     return out
@@ -247,7 +270,8 @@ def assist(pid: int, body: AssistIn, db: Session = Depends(get_session), who: Pr
         raise HTTPException(404, "Процесс не найден")
     conn = _conn(db, body.connection)
     last_fail = db.execute(select(Job).where(Job.process_id == pid, Job.status == "failed").order_by(Job.id.desc())).scalars().first()
-    context = {"process": p.name, "definition": body.definition,
+    images: Dict[str, str] = {}
+    context = {"process": p.name, "definition": hide_images(body.definition, images),
                "last_failed_run": {"id": last_fail.id, "failed_block": last_fail.failed_node,
                                    "error": mask_pii(last_fail.error or "", True)[:2000]} if last_fail else None}
     system = (ASSIST_SYSTEM + "\n\nПравила построения из «Процесса по описанию»:\n" + DESCRIBE_SYSTEM.split("Правила:", 1)[-1]
@@ -275,6 +299,7 @@ def assist(pid: int, body: AssistIn, db: Session = Depends(get_session), who: Pr
                     errors = validate(new) + describe_lint(new)
             except llm.LLMError:
                 pass
+        new = restore_images(new, images)
         new.setdefault("variables", body.definition.get("variables", []))
         new.setdefault("outputs", body.definition.get("outputs", []))
         for i, e in enumerate(new.get("edges") or []):

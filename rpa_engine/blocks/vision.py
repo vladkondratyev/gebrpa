@@ -14,6 +14,7 @@ OCR: установленный Tesseract с русским языком
 """
 from __future__ import annotations
 
+import base64
 import io
 import os
 import platform
@@ -27,9 +28,9 @@ from ..registry import Output, Param, block
 P = Dict[str, Any]
 CAT = "Vision · Citrix"
 
-REGION = Param("region", "Область экрана", help="x,y,ширина,высота; пусто — весь экран")
-IMAGE = Param("image", "Образец (файл PNG)", required=True,
-              help="Вырезанный скриншот кнопки или поля. Снимите его блоком «Скриншот экрана»")
+REGION = Param("region", "Область экрана", picker="region", help="x,y,ширина,высота; пусто — весь экран")
+IMAGE = Param("image", "Образец", required=True, picker="image",
+              help="Укажите кнопку на экране — образец сохранится внутри процесса. Или путь к файлу PNG на роботе")
 CONFIDENCE = Param("confidence", "Точность совпадения", "number", default=0.85, help="0..1")
 TIMEOUT = Param("timeout", "Ждать, сек", "number", default=10)
 LANG = Param("lang", "Языки OCR", default="rus+eng")
@@ -55,12 +56,50 @@ def parse_region(region: Any) -> Optional[Tuple[int, int, int, int]]:
 
 
 # ---------------------------------------------------------------- экран
+_dpi_done = False
+
+
+def ensure_dpi_aware() -> None:
+    """Windows: работать в настоящих пикселях на каждом мониторе. Иначе при масштабе 125–150 % снимок экрана,
+    координаты мыши и границы элементов UI Automation расходятся. Вызывать до первого окна и снимка."""
+    global _dpi_done
+    if _dpi_done or platform.system() != "Windows":
+        return
+    _dpi_done = True
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # PER_MONITOR_AWARE_V2
+            return
+    except Exception:
+        pass  # Windows до 10 1703
+    try:
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+            return
+    except Exception:
+        pass
+    user32.SetProcessDPIAware()
+
+
+def screen_origin() -> Tuple[int, int]:
+    """Левый верхний угол снимка в координатах мыши. В Windows монитор слева от основного — отрицательные x."""
+    if platform.system() != "Windows":
+        return 0, 0
+    import ctypes
+
+    ensure_dpi_aware()
+    metrics = ctypes.windll.user32.GetSystemMetrics
+    return metrics(76), metrics(77)  # SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN
+
+
 def grab(region: Optional[Tuple[int, int, int, int]] = None) -> Tuple[Any, float]:
     """Снимок экрана (PIL.Image) и масштаб пикселей к логическим координатам
     (на Retina/HiDPI снимок в 2 раза больше координат мыши)."""
     _need("PIL", "pillow")
     from PIL import Image, ImageGrab
 
+    ensure_dpi_aware()
     if platform.system() == "Darwin":
         # ImageGrab на macOS тоже вызывает screencapture; делаем явно и без звука
         path = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"rpa-screen-{os.getpid()}.png")
@@ -71,15 +110,18 @@ def grab(region: Optional[Tuple[int, int, int, int]] = None) -> Tuple[Any, float
     else:
         img = ImageGrab.grab(all_screens=True)
     scale = 1.0
-    try:
-        import pyautogui
+    if platform.system() != "Windows":  # в Windows снимок всех мониторов уже в координатах мыши
+        try:
+            import pyautogui
 
-        w, _ = pyautogui.size()
-        scale = img.width / float(w) if w else 1.0
-    except Exception:
-        pass
+            w, _ = pyautogui.size()
+            scale = img.width / float(w) if w else 1.0
+        except Exception:
+            pass
     if region:
         x, y, w, h = region
+        ox, oy = screen_origin()
+        x, y = x - ox, y - oy
         img = img.crop((int(x * scale), int(y * scale), int((x + w) * scale), int((y + h) * scale)))
     return img.convert("RGB"), scale
 
@@ -107,38 +149,79 @@ def match_template(haystack: Any, needle: Any, confidence: float = 0.85,
     return found
 
 
-def _load_needle(path: str, scale: float) -> Any:
+def is_embedded(image: Any) -> bool:
+    return str(image or "").startswith("data:image/")
+
+
+def image_label(image: Any) -> str:
+    """Как назвать образец в журнале: имя файла, а не мегабайт base64."""
+    return "образец с экрана" if is_embedded(image) else os.path.basename(str(image))
+
+
+def _load_needle(path: str, scale: float = 1.0) -> Any:
     from PIL import Image
 
-    img = Image.open(os.path.expanduser(path)).convert("RGB")
-    return img
+    if is_embedded(path):
+        try:
+            return Image.open(io.BytesIO(base64.b64decode(path.split(",", 1)[1], validate=True))).convert("RGB")
+        except Exception:
+            raise ValueError("Образец внутри процесса повреждён — укажите элемент на экране заново") from None
+    return Image.open(os.path.expanduser(path)).convert("RGB")
+
+
+# Образец сняли на компьютере с другим масштабом экрана (100/125/150/175/200 %).
+_DPI_RATIOS = (1.25, 0.8, 1.5, 2 / 3, 1.2, 1 / 1.2, 2.0, 0.5)
+
+
+def _resized(needle: Any, k: float) -> Any:
+    return needle.resize((max(1, int(needle.width * k)), max(1, int(needle.height * k))))
+
+
+def search(screen: Any, image: str, scale: float, confidence: float,
+           multi: bool = False) -> Tuple[List[Tuple[int, int, int, int, float]], float]:
+    """Совпадения образца на снимке и во сколько раз его пришлось увеличить."""
+    needle = _load_needle(image, scale)
+    hits = match_template(screen, needle, confidence, multi)
+    if hits:
+        return hits, 1.0
+    if is_embedded(image):
+        if min(needle.size) >= 12:
+            for k in _DPI_RATIOS:
+                hits = match_template(screen, _resized(needle, k), confidence, multi)
+                if hits:
+                    return hits, k
+    elif abs(scale - 1.0) > 0.01:  # файл снят на экране с другим масштабом
+        for k in (scale, 1 / scale):
+            hits = match_template(screen, _resized(needle, k), confidence, multi)
+            if hits:
+                return hits, 1.0
+    return [], 1.0
 
 
 def locate(image: str, region: Any = None, confidence: float = 0.85) -> Optional[Dict[str, Any]]:
+    found = locate_all(image, region, confidence, multi=False)
+    return found[0] if found else None
+
+
+def locate_all(image: str, region: Any = None, confidence: float = 0.85, multi: bool = True) -> List[Dict[str, Any]]:
     reg = parse_region(region)
     screen, scale = grab(reg)
-    needle = _load_needle(image, scale)
-    hits = match_template(screen, needle, confidence)
-    if not hits and abs(scale - 1.0) > 0.01:  # образец снят на экране с другим масштабом
-        needle = needle.resize((max(1, int(needle.width * scale)), max(1, int(needle.height * scale))))
-        hits = match_template(screen, needle, confidence)
-        if not hits:
-            needle2 = needle.resize((max(1, int(needle.width / scale ** 2)), max(1, int(needle.height / scale ** 2))))
-            hits = match_template(screen, needle2, confidence)
-    if not hits:
-        return None
-    x, y, w, h, score = hits[0]
-    ox, oy = (reg[0], reg[1]) if reg else (0, 0)
-    lx, ly, lw, lh = ox + x / scale, oy + y / scale, w / scale, h / scale
-    return {"x": round(lx), "y": round(ly), "width": round(lw), "height": round(lh),
-            "center_x": round(lx + lw / 2), "center_y": round(ly + lh / 2), "score": round(score, 3)}
+    hits, ratio = search(screen, image, scale, confidence, multi)
+    ox, oy = (reg[0], reg[1]) if reg else screen_origin()
+    out = []
+    for x, y, w, h, score in hits:
+        lx, ly, lw, lh = ox + x / scale, oy + y / scale, w / scale, h / scale
+        out.append({"x": round(lx), "y": round(ly), "width": round(lw), "height": round(lh),
+                    "center_x": round(lx + lw / 2), "center_y": round(ly + lh / 2), "score": round(score, 3),
+                    "ratio": ratio})
+    return out
 
 
 def ocr_words(region: Any = None, lang: str = "rus+eng") -> Tuple[List[Dict[str, Any]], str]:
     pytesseract = _need("pytesseract", "pytesseract")
     reg = parse_region(region)
     img, scale = grab(reg)
-    ox, oy = (reg[0], reg[1]) if reg else (0, 0)
+    ox, oy = (reg[0], reg[1]) if reg else screen_origin()
     # мелкий шрифт в Citrix распознаётся лучше после увеличения
     if img.width < 2000:
         factor = 2
@@ -183,6 +266,7 @@ def find_text(words: List[Dict[str, Any]], phrase: str, occurrence: int = 0) -> 
 
 
 def mouse_click(x: float, y: float, button: str = "left", clicks: int = 1) -> None:
+    ensure_dpi_aware()
     pyautogui = _need("pyautogui", "pyautogui")
     pyautogui.FAILSAFE = False
     pyautogui.click(x=x, y=y, button=button or "left", clicks=clicks, interval=0.08)
@@ -251,14 +335,18 @@ def find_image(ctx: Context, p: P) -> str:
             Param("offset", "Смещение x,y", help="От центра образца, например 120,0 — поле правее подписи")],
 )
 def click_image(ctx: Context, p: P) -> None:
+    _click_target(ctx, p, p["button"], int(p["clicks"] or 1))
+
+
+def _click_target(ctx: Context, p: P, button: str = "left", clicks: int = 1) -> None:
     _shot_on_error(ctx)
     hit = _wait(ctx, float(p["timeout"] or 10), lambda: locate(p["image"], p["region"], float(p["confidence"] or 0.85)))
+    label = image_label(p["image"])
     if not hit:
-        raise RuntimeError(f"Образец {os.path.basename(p['image'])} не найден на экране")
-    dx, dy = (parse_offset(p["offset"]))
-    mouse_click(hit["center_x"] + dx, hit["center_y"] + dy, p["button"], int(p["clicks"] or 1))
-    ctx.log(f"Клик по {os.path.basename(p['image'])} ({hit['center_x'] + dx}, {hit['center_y'] + dy}), "
-            f"совпадение {hit['score']}")
+        raise RuntimeError(f"Не найдено на экране: {label}")
+    dx, dy = (v * hit["ratio"] for v in parse_offset(p["offset"]))
+    mouse_click(hit["center_x"] + dx, hit["center_y"] + dy, button, clicks)
+    ctx.log(f"Клик: {label} ({hit['center_x'] + dx:.0f}, {hit['center_y'] + dy:.0f}), совпадение {hit['score']}")
 
 
 def parse_offset(raw: Any) -> Tuple[float, float]:
@@ -266,6 +354,26 @@ def parse_offset(raw: Any) -> Tuple[float, float]:
         return 0.0, 0.0
     parts = [float(v) for v in str(raw).replace(";", ",").split(",")]
     return (parts + [0.0, 0.0])[0], (parts + [0.0, 0.0])[1]
+
+
+@block(
+    "vision.fill", "Ввести в поле на экране", CAT,
+    params=[IMAGE, Param("offset", "Смещение x,y", help="От центра образца до поля: образец — подпись, поле — правее"),
+            Param("text", "Текст", required=True),
+            Param("clear", "Сначала очистить поле", "boolean", default=True, help="Ctrl+A и Delete перед вводом"),
+            Param("method", "Способ ввода", "select", default="keys", options=["keys", "clipboard"],
+                  help="Кириллица всегда вставляется через буфер обмена"),
+            REGION, CONFIDENCE, TIMEOUT],
+    description="Citrix, RDP и программы без доступа к элементам: находит поле по образцу, щёлкает и вводит текст.",
+)
+def fill(ctx: Context, p: P) -> None:
+    _click_target(ctx, p)
+    time.sleep(0.3)  # фокус в удалённой сессии приходит с задержкой
+    if p["clear"]:
+        pyautogui = _need("pyautogui", "pyautogui")
+        pyautogui.hotkey("command" if platform.system() == "Darwin" else "ctrl", "a")
+        pyautogui.press("delete")
+    type_text(str(p["text"]), p["method"] or "keys")
 
 
 @block(
@@ -283,7 +391,7 @@ def wait_image(ctx: Context, p: P) -> None:
             raise RuntimeError("Образец не исчез с экрана")
         return
     if not _wait(ctx, float(p["timeout"] or 30), lambda: locate(p["image"], p["region"], conf)):
-        raise RuntimeError(f"Образец {os.path.basename(p['image'])} не появился")
+        raise RuntimeError(f"Не появилось на экране: {image_label(p['image'])}")
 
 
 @block(
@@ -298,7 +406,7 @@ def ocr(ctx: Context, p: P) -> None:
 
 @block(
     "vision.click_text", "Клик по тексту", CAT,
-    params=[Param("text", "Текст на экране", required=True), REGION, LANG, TIMEOUT,
+    params=[Param("text", "Текст на экране", required=True, picker="text"), REGION, LANG, TIMEOUT,
             Param("occurrence", "Какое вхождение (с 0)", "number", default=0),
             Param("offset", "Смещение x,y"),
             Param("button", "Кнопка мыши", "select", default="left", options=["left", "right", "middle"]),
@@ -318,7 +426,7 @@ def click_text(ctx: Context, p: P) -> None:
 
 @block(
     "vision.wait_text", "Ждать текст", CAT,
-    params=[Param("text", "Текст на экране", required=True), REGION, LANG,
+    params=[Param("text", "Текст на экране", required=True, picker="text"), REGION, LANG,
             Param("timeout", "Ждать, сек", "number", default=30)],
     outputs=[Output("found", "Появился"), Output("not_found", "Нет")],
 )

@@ -10,7 +10,11 @@
 выражение), role (тип: button, edit, text, checkbox, menuitem… или
 родной AXButton / Button), name (имя, подпись или описание элемента),
 id (AutomationId в Windows, AXIdentifier в macOS), value (текущее значение),
-index (номер среди найденных, с 0).
+index (номер среди найденных, с 0), name~ (подпись — регулярное выражение).
+Только Windows: class (класс окна), parent (имя, id или класс контейнера),
+near (подпись рядом: поле справа от неё или под ней). «;» внутри значения — «\\;».
+
+Проще всего выбрать элемент мышью: кнопка «🎯 Указать на экране» в дизайнере (docs/element-picker.md).
 
 macOS: Accessibility API через JXA (osascript). Терминалу или службе робота
 нужен доступ в «Настройки → Конфиденциальность → Универсальный доступ».
@@ -30,46 +34,15 @@ from typing import Any, Dict, List, Optional
 
 from ..context import Context
 from ..registry import Output, Param, block
+from ..selectors import match, native_roles, parse_selector, short_role
 
 P = Dict[str, Any]
 CAT = "Desktop"
 SYSTEM = platform.system()
 
-SELECTOR = Param("selector", "Селектор элемента", required=True,
-                 help="app=Калькулятор; role=button; name=Равно — см. «Инспектор элементов»")
+SELECTOR = Param("selector", "Селектор элемента", required=True, picker="element",
+                 help="app=Калькулятор; role=button; name=Равно")
 TIMEOUT = Param("timeout", "Таймаут, сек", "number", default=10)
-
-# Синонимы ролей: короткое имя → роли macOS (AX…) и типы элементов UIA.
-ROLES = {
-    "button": (["AXButton"], ["Button"]),
-    "edit": (["AXTextField", "AXTextArea", "AXComboBox"], ["Edit", "Document"]),
-    "text": (["AXStaticText"], ["Text"]),
-    "checkbox": (["AXCheckBox"], ["CheckBox"]),
-    "radio": (["AXRadioButton"], ["RadioButton"]),
-    "combobox": (["AXComboBox", "AXPopUpButton"], ["ComboBox"]),
-    "menuitem": (["AXMenuItem", "AXMenuBarItem"], ["MenuItem"]),
-    "list": (["AXList", "AXTable", "AXOutline"], ["List", "Table", "DataGrid", "Tree"]),
-    "listitem": (["AXRow", "AXCell"], ["ListItem", "DataItem", "TreeItem"]),
-    "tab": (["AXRadioButton", "AXTab"], ["TabItem"]),
-    "window": (["AXWindow"], ["Window"]),
-    "link": (["AXLink"], ["Hyperlink"]),
-}
-
-
-def parse_selector(selector: str) -> Dict[str, str]:
-    result: Dict[str, str] = {}
-    for part in re.split(r";\s*", selector.strip()):
-        if not part.strip():
-            continue
-        key, sep, value = part.partition("=")
-        if not sep:
-            raise ValueError(f"Часть селектора без «=»: {part!r}")
-        result[key.strip().lower()] = value.strip()
-    unknown = set(result) - {"app", "window", "role", "name", "id", "value", "index"}
-    if unknown:
-        raise ValueError(f"Неизвестные ключи селектора: {', '.join(sorted(unknown))}")
-    return result
-
 
 # ---------------------------------------------------------------- macOS (JXA)
 _JXA = r"""
@@ -110,6 +83,10 @@ function run(argv) {
         const n = s(() => el.name());
         if (n !== q.name && s(() => el.description()) !== q.name && s(() => el.title()) !== q.name) continue;
       }
+      if (q.name_re !== undefined) {
+        const re = new RegExp(q.name_re);
+        if (![s(() => el.name()), s(() => el.description()), s(() => el.title())].some(n => n && re.test(n))) continue;
+      }
       if (q.value !== undefined && s(() => el.value()) !== q.value) continue;
       matches.push([el, null]);
       if (matches.length > q.index && q.action !== 'count') break;
@@ -133,12 +110,6 @@ function run(argv) {
 """
 
 
-def _mac_roles(role: Optional[str]) -> List[str]:
-    if not role:
-        return []
-    return ROLES.get(role.lower(), ([role], []))[0]
-
-
 def _jxa(query: Dict[str, Any], timeout: float = 60) -> Dict[str, Any]:
     proc = subprocess.run(["osascript", "-l", "JavaScript", "-e", _JXA, json.dumps(query, ensure_ascii=False)],
                           capture_output=True, text=True, timeout=timeout)
@@ -151,7 +122,12 @@ def _jxa(query: Dict[str, Any], timeout: float = 60) -> Dict[str, Any]:
 
 
 def _mac_query(sel: Dict[str, str], action: str, **extra: Any) -> Dict[str, Any]:
-    q: Dict[str, Any] = {"action": action, "roles": _mac_roles(sel.get("role")),
+    extra_keys = {"class", "parent", "near"} & set(sel)
+    if extra_keys:
+        raise ValueError(f"Ключи селектора {', '.join(sorted(extra_keys))} работают только в Windows")
+    if "name~" in sel:
+        extra["name_re"] = sel["name~"]
+    q: Dict[str, Any] = {"action": action, "roles": native_roles(sel.get("role", ""), 0),
                          "index": int(sel.get("index") or 0)}
     for key in ("app", "window", "name", "id", "value"):
         if key in sel:
@@ -173,6 +149,36 @@ def _as_str(text: str) -> str:
 
 
 # ---------------------------------------------------------------- Windows (pywinauto)
+class _UiaItem:
+    """Элемент для selectors.match(): свойства читаются по одному и только когда нужны (каждое — вызов COM)."""
+
+    def __init__(self, el: Any) -> None:
+        self.el, self.info = el, el.element_info
+
+    def get(self, key: str) -> Any:
+        ei = self.info
+        if key == "control_type":
+            return ei.control_type
+        if key == "name":
+            return ei.name
+        if key == "id":
+            return ei.automation_id
+        if key == "class":
+            return ei.class_name
+        if key == "value":
+            return _uia_value(self.el)
+        if key == "rect":
+            r = ei.rectangle
+            return r.left, r.top, r.right, r.bottom
+        if key == "parents":
+            out, p = [], ei.parent
+            while p is not None and len(out) < 30:
+                out.append({"name": p.name, "id": p.automation_id, "class": p.class_name})
+                p = p.parent
+            return out
+        return None
+
+
 def _uia_find(sel: Dict[str, str]) -> List[Any]:
     try:
         from pywinauto import Desktop
@@ -197,24 +203,28 @@ def _uia_find(sel: Dict[str, str]) -> List[Any]:
         windows.append(w)
     if not windows:
         raise RuntimeError(f"Окно не найдено: {sel.get('window') or sel.get('app') or '(любое)'}")
-    types = ROLES.get((sel.get("role") or "").lower(), ([], [sel["role"]] if sel.get("role") else []))[1]
-    found = []
+    found: List[Any] = []
     for w in windows:
-        if sel.get("role", "").lower() == "window" and not sel.get("name"):
+        if sel.get("role", "").lower() == "window" and not (set(sel) - {"app", "window", "role", "index"}):
             found.append(w)
             continue
-        for el in w.descendants():
-            ei = el.element_info
-            if types and ei.control_type not in types:
-                continue
-            if "name" in sel and (ei.name or "") != sel["name"]:
-                continue
-            if "id" in sel and (ei.automation_id or "") != sel["id"]:
-                continue
-            if "value" in sel and _uia_value(el) != sel["value"]:
-                continue
-            found.append(el)
+        found += [it.el for it in match(sel, [_UiaItem(el) for el in w.descendants()])]
     return found
+
+
+def locate_all(sel_text: str) -> List[Dict[str, Any]]:
+    """Все элементы под селектором с координатами — для кнопки «Проверить» в окне выбора."""
+    if SYSTEM != "Windows":
+        raise RuntimeError("Проверка селекторов окон работает в Windows")
+    sel = parse_selector(sel_text)
+    found = _uia_find(sel)
+    if "index" in sel:
+        found = found[int(sel["index"]):][:1]
+    out = []
+    for el in found[:50]:
+        r = el.element_info.rectangle
+        out.append({"rect": (r.left, r.top, r.right, r.bottom), "role": el.element_info.control_type})
+    return out
 
 
 def _uia_value(el: Any) -> str:
@@ -530,7 +540,7 @@ def inspect_tree(app: str, window: str, depth: int = 6, limit: int = 1500) -> Li
         head = head or f"app={res.get('app')}"
         for it in res.get("items", []):
             name = it.get("name") or it.get("title") or it.get("description")
-            parts = [head, f"role={_short_role(it['role'], 0)}"]
+            parts = [head, f"role={short_role(it['role'], 0)}"]
             if it.get("id"):
                 parts.append(f"id={it['id']}")
             elif name:
@@ -545,7 +555,7 @@ def inspect_tree(app: str, window: str, depth: int = 6, limit: int = 1500) -> Li
                 if len(out) >= limit:
                     return
                 ei = el.element_info
-                parts = [head or f"window={re.escape(w.window_text())}", f"role={_short_role(ei.control_type, 1)}"]
+                parts = [head or f"window={re.escape(w.window_text())}", f"role={short_role(ei.control_type, 1)}"]
                 if ei.automation_id:
                     parts.append(f"id={ei.automation_id}")
                 elif ei.name:
@@ -558,10 +568,3 @@ def inspect_tree(app: str, window: str, depth: int = 6, limit: int = 1500) -> Li
             walk(w, 0)
         return out
     raise RuntimeError("Инспектор поддерживается в Windows и macOS")
-
-
-def _short_role(native: str, platform_index: int) -> str:
-    for short, roles in ROLES.items():
-        if native in roles[platform_index]:
-            return short
-    return native

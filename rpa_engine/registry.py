@@ -33,6 +33,7 @@ class Param:
     default: Any = None
     options: Optional[List[str]] = None
     help: str = ""
+    picker: str = ""  # кнопка «Указать на экране»: element — элемент окна, image — образец, text — надпись, region — область
 
     def __post_init__(self) -> None:
         if self.kind not in PARAM_KINDS:

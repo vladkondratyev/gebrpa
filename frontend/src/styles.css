@@ -381,3 +381,16 @@ label.button { cursor: pointer; display: inline-flex; align-items: center; }
 .sla-risk { color: #b91c1c; font-weight: 700; }
 
 .login-wordmark { display: flex; justify-content: center; margin-top: 10px; }
+
+/* ---------- «Указать на экране» ---------- */
+.pick-button { margin-top: 6px; align-self: flex-start; }
+.pick-sample { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); }
+.pick-sample img, .pick-option img { max-width: 100%; max-height: 90px; border: 1px solid var(--border); border-radius: 4px; }
+.pick-code { font: 600 24px/1.2 var(--mono); letter-spacing: 2px; margin: 6px 0; }
+.pick-options { display: grid; gap: 8px; margin: 10px 0; }
+.pick-option { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.pick-option.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.pick-option input { width: auto; margin-top: 4px; }
+.pick-option > div { min-width: 0; }
+.pick-option code { word-break: break-word; }
+.modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }

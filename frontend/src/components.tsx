@@ -55,7 +55,8 @@ export function parseValue(raw: string): unknown {
 
 export function showValue(v: unknown): string {
   if (v === undefined || v === null) return "";
-  return typeof v === "string" ? v : JSON.stringify(v);
+  if (typeof v === "string") return v.startsWith("data:image/") ? "образец с экрана" : v;
+  return JSON.stringify(v);
 }
 
 /** Диалог запуска: входные переменные, метки, конкретный робот. */

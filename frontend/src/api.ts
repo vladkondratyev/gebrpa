@@ -6,6 +6,7 @@ export type ParamDef = {
   default: unknown;
   options: string[] | null;
   help: string;
+  picker?: "" | "element" | "image" | "text" | "region";
 };
 
 export type BlockDef = {

@@ -18,6 +18,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, BlockDef, Definition, fetchBlob, fmtTime, ParamDef, Process } from "../api";
 import { navigate } from "../App";
 import { DiffView, parseValue, ProcessDiff, RunDialog, showValue } from "../components";
+import { PickerDialog, PickOption, renameOutput } from "./Picker";
 import { DebugPanel, DebugState, TestCase, TestsSection } from "./DebugPanel";
 
 type Mock = { output?: string; vars?: Record<string, unknown>; error?: string };
@@ -256,6 +257,26 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
     if (type) addBlock(type, flow.screenToFlowPosition({ x: e.clientX - 110, y: e.clientY - 20 }));
   };
 
+  /** Выбор на экране может сменить и вид блока: «Нажать элемент» ↔ «Клик по картинке» для Citrix. */
+  const applyPick = (node: BlockNode, o: PickOption) => {
+    const from = node.data.blockType;
+    const def = byType[o.block];
+    if (!def) return;
+    const names = new Set(def.params.map((p) => p.name));
+    const params: Record<string, unknown> = {};
+    def.params.forEach((p) => { if (p.default !== null && p.default !== undefined) params[p.name] = p.default; });
+    Object.entries(node.data.params).forEach(([k, v]) => {
+      // «text» в «Клике по тексту» — надпись на экране, а в «Ввести в поле» — вводимый текст: не путать
+      if (names.has(k) && (o.block === from || k === "timeout" || k === "result" || (k === "text" && /set_text|fill/.test(from)))) params[k] = v;
+    });
+    updateNode(node.id, { blockType: o.block, params: { ...params, ...o.params }, ...(o.block === from ? {} : { mock: undefined }) });
+    if (o.block !== from) {
+      setEdges((eds) => eds.map((e) => e.source === node.id ? { ...e, sourceHandle: renameOutput(e.sourceHandle || "out", def.outputs.map((x) => x.name)) } : e));
+      setStatus(`Блок заменён на «${def.title}»`);
+    }
+    markDirty();
+  };
+
   const definition = () => fromFlow(nodes, edges, meta);
 
   const save = async (): Promise<boolean> => {
@@ -455,6 +476,7 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
                 def={byType[current.data.blockType]}
                 onChange={(patch) => updateNode(current.id, patch)}
                 onBreakpoint={() => toggleBreakpoint(current.id)}
+                onPick={(o) => applyPick(current, o)}
                 onDelete={() => {
                   setNodes((nds) => nds.filter((n) => n.id !== current.id));
                   setEdges((eds) => eds.filter((e) => e.source !== current.id && e.target !== current.id));
@@ -642,13 +664,17 @@ function NodeInspector({
   onChange,
   onDelete,
   onBreakpoint,
+  onPick,
 }: {
   node: BlockNode;
   def?: BlockDef;
   onChange: (patch: Partial<BlockData>) => void;
   onDelete: () => void;
   onBreakpoint: () => void;
+  onPick: (o: PickOption) => void;
 }) {
+  const [picking, setPicking] = useState(false);
+  useEffect(() => setPicking(false), [node.id]);
   if (!def) return <div className="error-box">Неизвестный блок {node.data.blockType}</div>;
   const setParam = (name: string, value: unknown) => onChange({ params: { ...node.data.params, [name]: value } });
   return (
@@ -660,8 +686,13 @@ function NodeInspector({
         <input value={node.data.label || ""} placeholder="необязательно" onChange={(e) => onChange({ label: e.target.value })} />
       </label>
       {def.params.map((p) => (
-        <ParamField key={p.name} p={p} value={node.data.params[p.name]} onChange={(v) => setParam(p.name, v)} />
+        <ParamField key={p.name} p={p} value={node.data.params[p.name]} onChange={(v) => setParam(p.name, v)}
+                    onPick={p.picker && (p.picker !== "region" || def.type === "vision.ocr") ? () => setPicking(true) : undefined} />
       ))}
+      {picking && (
+        <PickerDialog block={def.type} onClose={() => setPicking(false)}
+                      onApply={(o) => { onPick(o); setPicking(false); }} />
+      )}
       {def.error_output && (
         <p className="muted small">
           Красная точка снизу — ветка «ошибка»: если её подключить, сбой блока не остановит процесс, текст ошибки будет в
@@ -681,7 +712,7 @@ function NodeInspector({
   );
 }
 
-function ParamField({ p, value, onChange }: { p: ParamDef; value: unknown; onChange: (v: unknown) => void }) {
+function ParamField({ p, value, onChange, onPick }: { p: ParamDef; value: unknown; onChange: (v: unknown) => void; onPick?: () => void }) {
   const label = (
     <span>
       {p.label}
@@ -690,6 +721,26 @@ function ParamField({ p, value, onChange }: { p: ParamDef; value: unknown; onCha
   );
   const v = value ?? "";
   let input;
+  if (onPick) {
+    const embedded = String(v).startsWith("data:image/");
+    return (
+      <div className="field">
+        {label}
+        {embedded ? (
+          <div className="pick-sample">
+            <img src={String(v)} alt="Образец с экрана" />
+            <button className="secondary small" onClick={() => onChange("")}>Убрать</button>
+          </div>
+        ) : p.picker === "element" ? (
+          <textarea className="code" rows={2} spellCheck={false} aria-label={p.label} value={String(v)} onChange={(e) => onChange(e.target.value.replace(/\n/g, " "))} />
+        ) : (
+          <input aria-label={p.label} value={String(v)} onChange={(e) => onChange(e.target.value)} />
+        )}
+        <button className="secondary small pick-button" onClick={onPick}>🎯 Указать на экране</button>
+        {p.help && <small className="muted">{p.help}</small>}
+      </div>
+    );
+  }
   switch (p.kind) {
     case "boolean":
       return (

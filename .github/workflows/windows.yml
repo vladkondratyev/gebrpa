@@ -1,0 +1,47 @@
+name: Windows
+
+# Проверка выбора элементов на настоящих окнах Windows и сборка GebRPA без установки Python
+# (GebRPA Picker.exe и gebrpa-robot.exe). Архив — в артефактах запуска.
+on:
+  push:
+    branches: [main, "feature/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Зависимости
+        run: >
+          pip install -r requirements.txt pytest pyinstaller pywinauto opencv-python-headless numpy pillow pyautogui
+          pytesseract pypdf pypdfium2 python-docx
+      - name: Выбор элементов на живых окнах
+        run: python -m pytest -q -rs tests/test_picker.py
+      - name: Сборка
+        run: pyinstaller --noconfirm packaging/windows/gebrpa.spec
+      - name: Проверка сборки
+        shell: pwsh
+        run: |
+          $p = Start-Process "dist/GebRPA/GebRPA Picker.exe" "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "GebRPA Picker: код $($p.ExitCode)" }
+          '{"nodes":[{"id":"s","type":"core.start","params":{}},{"id":"e","type":"core.end","params":{}}],"edges":[{"source":"s","sourceHandle":"out","target":"e"}],"variables":[],"outputs":[]}' | Out-File p.json -Encoding utf8NoBOM
+          & dist/GebRPA/gebrpa-robot.exe run p.json
+          if ($LASTEXITCODE -ne 0) { throw "gebrpa-robot: код $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gebrpa-windows-x64
+          path: dist/GebRPA
+          if-no-files-found: error
