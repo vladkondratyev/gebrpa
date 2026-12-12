@@ -32,6 +32,11 @@ TO_DESKTOP = {"vision.click_image": "desktop.click", "vision.click_text": "deskt
               "vision.find_image": "desktop.exists", "vision.ocr": "desktop.get_text"}
 
 
+ROLE_TITLE = {"button": "кнопка", "edit": "поле ввода", "text": "надпись", "checkbox": "флажок", "radio": "переключатель",
+              "combobox": "список выбора", "menuitem": "пункт меню", "list": "список", "listitem": "строка", "tab": "вкладка",
+              "window": "окно", "link": "ссылка"}
+
+
 # ================================================================ варианты для дизайнера (без экрана, проверяется тестами)
 def element_result(target: Dict[str, Any], items: List[Dict[str, Any]], window: Dict[str, Any], block: str,
                    many_windows: bool = False) -> Dict[str, Any]:
@@ -40,7 +45,9 @@ def element_result(target: Dict[str, Any], items: List[Dict[str, Any]], window: 
     options = suggest(target, items, window.get("app", ""), title)
     to = TO_DESKTOP.get(block, block)
     role = short_role(target.get("control_type") or "")
-    return {"kind": "element", "title": f"{role} «{(target.get('name') or target.get('id') or 'без подписи')[:80]}»",
+    caption = target.get("name") or next((o["note"] for o in options if "near=" in o["selector"]), "") or "без подписи"
+    return {"kind": "element", "title": f"{ROLE_TITLE.get(role, role)} «{caption[:80]}»" if target.get("name") else
+            f"{ROLE_TITLE.get(role, role)} {caption}",
             "window": window.get("app", ""),
             "options": [{"block": to, "params": {"selector": o["selector"]}, "text": o["selector"], "score": o["score"],
                          "count": o["count"], "note": o["note"]} for o in options]}

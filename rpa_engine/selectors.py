@@ -176,7 +176,7 @@ def suggest(target: Any, items: Sequence[Any], app: str = "", window: str = "", 
                                                    "в некоторых меняется при запуске"))
     if cls:
         raw.append(({"role": role, "class": cls}, 48, "класс элемента"))
-    raw.append(({"role": role}, 40, "единственный элемент такого типа"))
+    raw.append(({"role": role}, 40, "по типу элемента"))
 
     parents = []
     for p in target.get("parents") or []:
@@ -208,7 +208,7 @@ def suggest(target: Any, items: Sequence[Any], app: str = "", window: str = "", 
         else:
             i = next(k for k, h in enumerate(hits) if h is target)
             add({**sel, "index": str(i)}, max(10, score - 45),
-                f"{note}; таких {len(hits)}, берётся {i + 1}-й по порядку", len(hits))
+                f"{note}: таких {len(hits)}, берётся {i + 1}-й по порядку", len(hits))
     out.sort(key=lambda o: -o["score"])
     return out[:limit]
 
