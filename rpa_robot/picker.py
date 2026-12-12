@@ -245,7 +245,7 @@ class Screen:
             left.set(f"Экран замрёт через {int(rest) + 1} с")
             top.after(100, tick)
 
-        tick()
+        top.after(10, tick)  # не сразу: wait_variable ждёт изменения и пропустит то, что случилось до него
         top.wait_variable(done)
         top.destroy()
         self.root.update()
