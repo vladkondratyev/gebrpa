@@ -2,11 +2,13 @@
 
 Селекторы — синтаксис Playwright: CSS (`#login`), XPath (`xpath=//button`),
 по тексту (`text=Войти`), по роли (`role=button[name="Войти"]`).
+Элемент во вложенном окне: `iframe[name="main"] |> #login` — сначала iframe, затем элемент в нём.
+Набирать селектор не обязательно: кнопка «🎯 Указать на странице» в дизайнере подберёт его сама.
 """
 from __future__ import annotations
 
 import os
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from ..context import Context
 from ..registry import Output, Param, block
@@ -14,7 +16,9 @@ from ..registry import Output, Param, block
 P = Dict[str, Any]
 CAT = "Web"
 
-SELECTOR = Param("selector", "Селектор", required=True,
+FRAME_SEP = " |> "
+
+SELECTOR = Param("selector", "Селектор", required=True, picker="element",
                  help="CSS, xpath=..., text=..., role=button[name=\"...\"]")
 TIMEOUT = Param("timeout", "Таймаут, сек", "number", default=30)
 
@@ -28,6 +32,33 @@ def _web(ctx: Context) -> Dict[str, Any]:
 
 def _page(ctx: Context) -> Any:
     return _web(ctx)["page"]
+
+
+def find(page: Any, selector: str) -> Any:
+    """Locator по селектору; части через « |> » — вложенные iframe."""
+    *frames, last = str(selector).split(FRAME_SEP)
+    for f in frames:
+        page = page.frame_locator(f.strip())
+    return page.locator(last.strip() if frames else last)
+
+
+def launch_browser(pw: Any, kind: str = "chromium", headless: bool = False, args: Optional[List[str]] = None) -> Any:
+    """Запуск браузера. Если Chromium от Playwright не установлен (сборка для Windows, закрытый контур) —
+    берём Microsoft Edge или Chrome, которые уже есть на компьютере."""
+    options: Dict[str, Any] = {"headless": headless, **({"args": args} if args and kind not in ("firefox", "webkit") else {})}
+    if kind in ("chrome", "msedge"):
+        return pw.chromium.launch(channel=kind, **options)
+    try:
+        return getattr(pw, kind).launch(**options)
+    except Exception as exc:
+        if kind != "chromium" or "Executable doesn't exist" not in str(exc):
+            raise
+        for channel in ("msedge", "chrome"):
+            try:
+                return pw.chromium.launch(channel=channel, **options)
+            except Exception:
+                continue
+        raise
 
 
 def _ms(p: P) -> float:
@@ -79,13 +110,8 @@ def open_browser(ctx: Context, p: P) -> None:
         raise RuntimeError("Браузер уже открыт")
     pw = sync_playwright().start()
     kind = p["browser"] or "chromium"
-    launch: Dict[str, Any] = {"headless": bool(p["headless"])}
-    if kind in ("chrome", "msedge"):
-        launcher, launch["channel"] = pw.chromium, kind
-    else:
-        launcher = getattr(pw, kind)
     try:
-        browser = launcher.launch(**launch)
+        browser = launch_browser(pw, kind, bool(p["headless"]))
     except Exception:
         pw.stop()
         raise
@@ -128,7 +154,7 @@ def goto(ctx: Context, p: P) -> None:
        params=[SELECTOR, Param("double", "Двойной клик", "boolean", default=False), TIMEOUT])
 def click(ctx: Context, p: P) -> None:
     def do(sel: str, ms: float) -> None:
-        loc = _page(ctx).locator(sel).first
+        loc = find(_page(ctx), sel).first
         loc.dblclick(timeout=ms) if p["double"] else loc.click(timeout=ms)
     _act(ctx, p, "click", do)
 
@@ -138,16 +164,16 @@ def click(ctx: Context, p: P) -> None:
        description="Очищает поле и вводит текст.")
 def fill(ctx: Context, p: P) -> None:
     value = "" if p["value"] is None else str(p["value"])
-    _act(ctx, p, "fill", lambda sel, ms: _page(ctx).locator(sel).first.fill(value, timeout=ms))
+    _act(ctx, p, "fill", lambda sel, ms: find(_page(ctx), sel).first.fill(value, timeout=ms))
 
 
 @block("web.press", "Нажать клавишу", CAT,
        params=[Param("key", "Клавиша", required=True, default="Enter", help="Enter, Tab, Control+A ..."),
-               Param("selector", "Селектор", help="Пусто = активный элемент"), TIMEOUT])
+               Param("selector", "Селектор", picker="element", help="Пусто = активный элемент"), TIMEOUT])
 def press(ctx: Context, p: P) -> None:
     page = _page(ctx)
     if p.get("selector"):
-        _act(ctx, p, "press", lambda sel, ms: page.locator(sel).first.press(p["key"], timeout=ms))
+        _act(ctx, p, "press", lambda sel, ms: find(page, sel).first.press(p["key"], timeout=ms))
     else:
         page.keyboard.press(p["key"])
 
@@ -156,7 +182,7 @@ def press(ctx: Context, p: P) -> None:
        params=[SELECTOR, Param("value", "Значение или текст", required=True), TIMEOUT])
 def select(ctx: Context, p: P) -> None:
     def do(sel: str, ms: float) -> None:
-        loc = _page(ctx).locator(sel).first
+        loc = find(_page(ctx), sel).first
         loc.wait_for(timeout=ms)
         try:
             loc.select_option(value=str(p["value"]), timeout=ms)
@@ -168,20 +194,20 @@ def select(ctx: Context, p: P) -> None:
 @block("web.get_text", "Получить текст", CAT,
        params=[SELECTOR, Param("result", "Записать в", "variable", required=True, default="text"), TIMEOUT])
 def get_text(ctx: Context, p: P) -> None:
-    ctx.vars[p["result"]] = _act(ctx, p, "read", lambda sel, ms: _page(ctx).locator(sel).first.inner_text(timeout=ms))
+    ctx.vars[p["result"]] = _act(ctx, p, "read", lambda sel, ms: find(_page(ctx), sel).first.inner_text(timeout=ms))
 
 
 @block("web.get_value", "Получить значение поля", CAT,
        params=[SELECTOR, Param("result", "Записать в", "variable", required=True, default="value"), TIMEOUT])
 def get_value(ctx: Context, p: P) -> None:
-    ctx.vars[p["result"]] = _act(ctx, p, "read", lambda sel, ms: _page(ctx).locator(sel).first.input_value(timeout=ms))
+    ctx.vars[p["result"]] = _act(ctx, p, "read", lambda sel, ms: find(_page(ctx), sel).first.input_value(timeout=ms))
 
 
 @block("web.get_attribute", "Получить атрибут", CAT,
        params=[SELECTOR, Param("attribute", "Атрибут", required=True, default="href"),
                Param("result", "Записать в", "variable", required=True, default="value"), TIMEOUT])
 def get_attribute(ctx: Context, p: P) -> None:
-    ctx.vars[p["result"]] = _act(ctx, p, "read", lambda sel, ms: _page(ctx).locator(sel).first.get_attribute(
+    ctx.vars[p["result"]] = _act(ctx, p, "read", lambda sel, ms: find(_page(ctx), sel).first.get_attribute(
         p["attribute"], timeout=ms))
 
 
@@ -191,9 +217,9 @@ def get_attribute(ctx: Context, p: P) -> None:
 def wait(ctx: Context, p: P) -> None:
     state = p["state"] or "visible"
     if state in ("hidden", "detached"):  # ждём исчезновения — восстанавливать нечего
-        _page(ctx).locator(p["selector"]).first.wait_for(state=state, timeout=_ms(p))
+        find(_page(ctx), p["selector"]).first.wait_for(state=state, timeout=_ms(p))
     else:
-        _act(ctx, p, "wait", lambda sel, ms: _page(ctx).locator(sel).first.wait_for(state=state, timeout=ms))
+        _act(ctx, p, "wait", lambda sel, ms: find(_page(ctx), sel).first.wait_for(state=state, timeout=ms))
 
 
 @block("web.exists", "Элемент есть?", CAT,
@@ -201,7 +227,7 @@ def wait(ctx: Context, p: P) -> None:
        outputs=[Output("true", "Да"), Output("false", "Нет")])
 def exists(ctx: Context, p: P) -> str:
     try:
-        _page(ctx).locator(p["selector"]).first.wait_for(state="visible", timeout=_ms(p))
+        find(_page(ctx), p["selector"]).first.wait_for(state="visible", timeout=_ms(p))
         return "true"
     except Exception as exc:
         if "Timeout" in type(exc).__name__ or "Timeout" in str(exc):
@@ -210,12 +236,12 @@ def exists(ctx: Context, p: P) -> str:
 
 
 @block("web.extract_table", "Извлечь таблицу", CAT,
-       params=[Param("selector", "Селектор таблицы", required=True, default="table"),
+       params=[Param("selector", "Селектор таблицы", required=True, picker="element", default="table"),
                Param("result", "Записать в", "variable", required=True, default="rows"), TIMEOUT],
        description="HTML-таблица в список словарей; ключи — заголовки th (или первая строка).")
 def extract_table(ctx: Context, p: P) -> None:
-    loc = _page(ctx).locator(_act(ctx, p, "table", lambda sel, ms: (
-        _page(ctx).locator(sel).first.wait_for(timeout=ms), sel)[1])).first
+    loc = find(_page(ctx), _act(ctx, p, "table", lambda sel, ms: (
+        find(_page(ctx), sel).first.wait_for(timeout=ms), sel)[1])).first
     ctx.vars[p["result"]] = loc.evaluate(
         """t => {
             const rows = Array.from(t.querySelectorAll('tr'));
@@ -244,13 +270,13 @@ def evaluate(ctx: Context, p: P) -> None:
 
 
 @block("web.download", "Скачать файл", CAT,
-       params=[Param("selector", "Кнопка/ссылка скачивания", required=True),
+       params=[Param("selector", "Кнопка/ссылка скачивания", required=True, picker="element"),
                Param("folder", "Папка", required=True),
                Param("result", "Путь к файлу в", "variable", default="downloaded"), TIMEOUT])
 def download(ctx: Context, p: P) -> None:
     page = _page(ctx)
     with page.expect_download(timeout=_ms(p)) as info:
-        page.locator(p["selector"]).first.click(timeout=_ms(p))
+        find(page, p["selector"]).first.click(timeout=_ms(p))
     d = info.value
     folder = os.path.expanduser(p["folder"])
     os.makedirs(folder, exist_ok=True)
@@ -261,10 +287,10 @@ def download(ctx: Context, p: P) -> None:
 
 
 @block("web.upload", "Загрузить файл", CAT,
-       params=[Param("selector", "Поле input[type=file]", required=True),
+       params=[Param("selector", "Поле input[type=file]", required=True, picker="element"),
                Param("files", "Файл(ы)", required=True, help="Путь или {{ список путей }}"), TIMEOUT])
 def upload(ctx: Context, p: P) -> None:
-    _act(ctx, p, "upload", lambda sel, ms: _page(ctx).locator(sel).first.set_input_files(p["files"], timeout=ms))
+    _act(ctx, p, "upload", lambda sel, ms: find(_page(ctx), sel).first.set_input_files(p["files"], timeout=ms))
 
 
 @block("web.screenshot", "Скриншот", CAT,

@@ -29,7 +29,8 @@ jobs:
           pip install -r requirements.txt pytest pyinstaller pywinauto opencv-python-headless numpy pillow pyautogui
           pytesseract pypdf pypdfium2 python-docx
       - name: Выбор элементов на живых окнах
-        run: python -m pytest -q -rs tests/test_picker.py
+        timeout-minutes: 6
+        run: python -m pytest -v -rs -x -o faulthandler_timeout=45 tests/test_picker.py
       - name: Сборка
         run: pyinstaller --noconfirm packaging/windows/gebrpa.spec
       - name: Проверка сборки

@@ -12,7 +12,7 @@ hidden = collect_submodules("rpa_engine") + collect_submodules("rpa_robot") + co
 
 def program(script, name, console):
     a = Analysis([str(Path(SPECPATH) / script)], pathex=[str(ROOT)], hiddenimports=hidden,
-                 excludes=["playwright", "pytest", "orchestrator", "fastapi", "sqlalchemy"])
+                 excludes=["pytest", "orchestrator", "fastapi", "sqlalchemy"])
     exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name=name, console=console, icon=ICON, upx=False)
     return exe, a
 

@@ -36,7 +36,9 @@ PARAMS = {"desktop.click": {"selector"}, "desktop.set_text": {"selector"}, "desk
           "desktop.wait": {"selector"}, "desktop.exists": {"selector"},
           "vision.click_image": {"image", "offset"}, "vision.fill": {"image", "offset"}, "vision.wait_image": {"image"},
           "vision.find_image": {"image"}, "vision.click_text": {"text", "offset"}, "vision.wait_text": {"text"},
-          "vision.ocr": {"region"}}
+          "vision.ocr": {"region"},
+          **{f"web.{b}": {"selector"} for b in ("click", "fill", "press", "select", "get_text", "get_value", "get_attribute",
+                                                "wait", "exists", "extract_table", "download", "upload")}}
 MIN_ROBOT = (0, 12)
 
 _lock = threading.Condition()
@@ -47,9 +49,11 @@ _bad_codes: List[float] = []
 
 
 class PickSession:
-    def __init__(self, user: str, robot: Optional[str], block: str, mode: str, delay: int) -> None:
+    def __init__(self, user: str, robot: Optional[str], block: str, mode: str, delay: int,
+                 url: str = "", browser: str = "chromium") -> None:
         self.id = pysecrets.token_hex(8)
         self.user, self.robot, self.block, self.mode, self.delay = user, robot, block, mode, delay
+        self.url, self.browser = url, browser
         self.state, self.error, self.result, self.test = "waiting", None, None, None
         self.round = 0  # растёт с каждым новым выбором или проверкой
         self.commands: List[Dict[str, Any]] = []
@@ -125,6 +129,8 @@ class StartIn(BaseModel):
     block: str
     mode: str = Field("auto", pattern="^(auto|element|image)$")
     delay: int = Field(5, ge=0, le=60)
+    url: str = Field("", max_length=2000, pattern=r"^(https?://\S+)?$")  # страница для блоков Web
+    browser: str = Field("chromium", pattern="^(chromium|chrome|msedge|firefox|webkit)$")
 
 
 @router.post("/api/picker", status_code=201)
@@ -143,7 +149,7 @@ def start(body: StartIn, who: Principal = Depends(DEVELOP), db: Session = Depend
             raise HTTPException(409, "Ваш компьютер не подключён")
         if body.robot and any(s.robot == body.robot for s in _sessions.values()):
             raise HTTPException(409, f"На роботе «{body.robot}» уже выбирают элемент")
-        s = PickSession(who.username, body.robot or None, body.block, body.mode, body.delay)
+        s = PickSession(who.username, body.robot or None, body.block, body.mode, body.delay, body.url, body.browser)
         _sessions[s.id] = s
         _lock.notify_all()
     audit(db, who, "picker.start", "robot" if body.robot else "computer", body.robot or "", {"block": body.block})
@@ -283,7 +289,7 @@ def _agent_session(sid: str, authorization: str, db: Session) -> PickSession:
 @router.get("/api/picker/{sid}/job")
 def job(sid: str, authorization: str = Header(default=""), db: Session = Depends(get_session)) -> Dict[str, Any]:
     s = _agent_session(sid, authorization, db)
-    return {"id": s.id, "block": s.block, "mode": s.mode, "delay": s.delay}
+    return {"id": s.id, "block": s.block, "mode": s.mode, "delay": s.delay, "url": s.url, "browser": s.browser}
 
 
 class OptionIn(BaseModel):

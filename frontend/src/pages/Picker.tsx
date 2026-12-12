@@ -31,10 +31,13 @@ function quality(score: number): { text: string; cls: string } {
 }
 
 /** «Указать на экране»: выбор машины → ожидание щелчка → варианты, проверка, вставка в блок. */
-export function PickerDialog({ block, onApply, onClose }: { block: string; onApply: (o: PickOption) => void; onClose: () => void }) {
+export function PickerDialog({ block, page, onApply, onClose }: { block: string; page: { url: string; browser: string }; onApply: (o: PickOption) => void; onClose: () => void }) {
   const [targets, setTargets] = useState<Targets | null>(null);
   const [target, setTarget] = useState<string>(() => localStorage.getItem("picker.target") || "");
   const [mode, setMode] = useState<Mode>(block.startsWith("vision.") ? "image" : "auto");
+  const web = block.startsWith("web.");
+  const title = web ? "🎯 Указать на странице" : "🎯 Указать на экране";
+  const [url, setUrl] = useState(page.url);
   const [code, setCode] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [chosen, setChosen] = useState(0);
@@ -86,7 +89,7 @@ export function PickerDialog({ block, onApply, onClose }: { block: string; onApp
     setError(null);
     localStorage.setItem("picker.target", target);
     try {
-      const s = await api<Session>("/api/picker", { method: "POST", json: { robot: target === "pc" ? null : target.slice(6), block, mode } });
+      const s = await api<Session>("/api/picker", { method: "POST", json: { robot: target === "pc" ? null : target.slice(6), block, mode, ...(web ? { url: url.trim() && !/^https?:/i.test(url.trim()) ? `https://${url.trim()}` : url.trim(), browser: page.browser } : {}) } });
       sid.current = s.id;
       setChosen(0);
       setSession(s);
@@ -115,14 +118,14 @@ export function PickerDialog({ block, onApply, onClose }: { block: string; onApp
 
   return (
     <div className="modal-backdrop">
-      <div className="modal wide" role="dialog" aria-label="Указать на экране">
-        <h3>🎯 Указать на экране</h3>
+      <div className="modal wide" role="dialog" aria-label={title.slice(3)}>
+        <h3>{title}</h3>
         {error && <div className="error-box">{error}</div>}
 
         {!session && (
           <>
             <label className="field">
-              <span>Где открыта программа</span>
+              <span>{web ? "Где открыть браузер" : "Где открыта программа"}</span>
               <select value={target} onChange={(e) => setTarget(e.target.value)}>
                 <option value="pc">Мой компьютер{targets?.computer ? ` — ${targets.computer.host}` : " (не подключён)"}</option>
                 {targets?.robots.map((r) => (
@@ -140,6 +143,13 @@ export function PickerDialog({ block, onApply, onClose }: { block: string; onApp
                 {code && <p className="small">Код действует 10 минут и срабатывает один раз. Если установлен Python: <code>python -m rpa_robot pick --server {server} --code {code}</code></p>}
               </div>
             )}
+            {web ? (
+              <label className="field">
+                <span>Адрес страницы</span>
+                <input value={url} placeholder="https://portal.company.ru" onChange={(e) => setUrl(e.target.value)} />
+                <small className="muted">Браузер останется открытым: войдите один раз и выбирайте элементы дальше.</small>
+              </label>
+            ) : (
             <label className="field">
               <span>Что искать</span>
               <select value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
@@ -148,9 +158,10 @@ export function PickerDialog({ block, onApply, onClose }: { block: string; onApp
                 <option value="image">Картинка: Citrix, RDP, старые программы</option>
               </select>
             </label>
+            )}
             <div className="modal-actions">
               <button className="secondary" onClick={onClose}>Отмена</button>
-              <button disabled={!ready} onClick={start}>Начать</button>
+              <button disabled={!ready || (web && !url.trim())} onClick={start}>Начать</button>
             </div>
           </>
         )}
@@ -159,7 +170,8 @@ export function PickerDialog({ block, onApply, onClose }: { block: string; onApp
           <>
             {session.state === "waiting" && <p>{session.robot ? `Жду робота ${session.robot}…` : "Жду ваш компьютер…"}</p>}
             {session.state === "preparing" && <p>Перейдите в нужную программу и раскройте меню, если надо. Через несколько секунд экран замрёт.</p>}
-            {session.state === "picking" && <p>Экран замер: наведите курсор на элемент и щёлкните. Колёсико — крупнее или мельче, потянуть мышью — своя область, Tab — сменить режим, Esc — отмена.</p>}
+            {session.state === "picking" && web && <p>Открылся браузер. Дойдите до нужной страницы, нажмите в нём «🎯 Выбрать элемент» и щёлкните по элементу. Если браузер уже был открыт, щёлкайте сразу.</p>}
+            {session.state === "picking" && !web && <p>Экран замер: наведите курсор на элемент и щёлкните. Колёсико — крупнее или мельче, потянуть мышью — своя область, Tab — сменить режим, Esc — отмена.</p>}
             {session.state === "cancelled" && <p>Выбор отменён.</p>}
             {session.state === "error" && <div className="error-box">{session.error || "Не получилось выбрать элемент"}</div>}
             <div className="modal-actions">
@@ -190,11 +202,11 @@ export function PickerDialog({ block, onApply, onClose }: { block: string; onApp
                 );
               })}
             </div>
-            {testing ? <div className="info-box">Покажите нужное окно: через 3 секунды найденное место подсветится на экране.</div>
+            {testing ? <div className="info-box">{web ? "Ищу на открытой странице…" : "Покажите нужное окно: через 3 секунды найденное место подсветится на экране."}</div>
               : session.test && <div className={session.test.count === 1 ? "info-box" : "error-box"}>{session.test.message}</div>}
             <div className="modal-actions">
               <button className="secondary" onClick={onClose}>Отмена</button>
-              {session.result.kind === "element"
+              {web ? null : session.result.kind === "element"
                 ? <button className="secondary" onClick={() => repick("image")}>Выбрать как картинку</button>
                 : <button className="secondary" onClick={() => repick("element")}>Выбрать как элемент</button>}
               <button className="secondary" onClick={() => repick(mode)}>Указать заново</button>

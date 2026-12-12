@@ -421,8 +421,11 @@ def test_option(block: str, params: Dict[str, Any]) -> Dict[str, Any]:
 
 # ================================================================ сессия с оркестратором
 class PickSession:
-    def __init__(self, http: Any, sid: str, screen: Any = None, capture: Callable[[], Scene] = Scene.capture) -> None:
-        self.http, self.sid, self._screen, self.capture = http, sid, screen, capture
+    """screen и web передают, чтобы окна жили дольше одной сессии (свой компьютер); иначе — закрываются в конце."""
+
+    def __init__(self, http: Any, sid: str, screen: Any = None, capture: Callable[[], Scene] = Scene.capture,
+                 web: Any = None) -> None:
+        self.http, self.sid, self._screen, self._web, self.capture = http, sid, screen, web, capture
         self.closed = False
 
     def sync(self, body: Dict[str, Any], wait: float = 0) -> List[Dict[str, Any]]:
@@ -443,26 +446,51 @@ class PickSession:
         return not self.closed
 
     def run(self) -> None:
-        own = self._screen is None
-        screen = None
+        screen, web = self._screen, self._web
         try:
             job = self.http.get(f"/api/picker/{self.sid}/job").raise_for_status().json()
-            screen = self._screen or Screen()
-            self._pick(screen, job)
+            if str(job["block"]).startswith("web."):
+                if web is None:
+                    from .picker_web import WebPicker
+
+                    web = WebPicker()
+                pick, test = (lambda j: self._pick_web(web, j)), (lambda c: self._test_web(web, c))
+            else:
+                screen = screen or Screen()
+                pick, test = (lambda j: self._pick(screen, j)), (lambda c: self._test(screen, c))
+            pick(job)
             idle = time.monotonic() + IDLE_SECONDS
             while not self.closed and time.monotonic() < idle:
                 for cmd in self.sync({}, wait=2):
-                    idle = time.monotonic() + IDLE_SECONDS
                     if cmd.get("action") == "repick":
-                        self._pick(screen, {**job, **{k: cmd[k] for k in ("mode", "delay") if cmd.get(k) is not None}})
+                        pick({**job, **{k: cmd[k] for k in ("mode", "delay") if cmd.get(k) is not None}})
                     elif cmd.get("action") == "test":
-                        self._test(screen, cmd)
+                        test(cmd)
+                    idle = time.monotonic() + IDLE_SECONDS
         except Exception as exc:
             log.warning("Выбор элемента: %s", exc)
             self._report({"state": "error", "error": str(exc)[:500]})
         finally:
-            if own and screen is not None:
+            if screen is not None and self._screen is None:
                 screen.close()
+            if web is not None and self._web is None:
+                web.close()
+
+    def _pick_web(self, web: Any, job: Dict[str, Any]) -> None:
+        self._report({"state": "picking"})
+        try:
+            result = web.pick(job, self.alive)
+            self._report({"state": "picked", "result": result} if result else {"state": "cancelled"})
+        except Exception as exc:
+            log.warning("Выбор элемента: %s", exc)
+            self._report({"state": "error", "error": str(exc)[:500]})
+
+    def _test_web(self, web: Any, cmd: Dict[str, Any]) -> None:
+        try:
+            res = web.test(str((cmd.get("params") or {}).get("selector") or ""))
+        except Exception as exc:
+            res = {"count": 0, "message": str(exc)[:300]}
+        self._report({"test": {"count": res["count"], "message": res["message"]}})
 
     def _report(self, body: Dict[str, Any]) -> None:
         try:
@@ -522,6 +550,9 @@ def client(server: str, token: str) -> Any:
 
 def serve(http: Any, screen: Any = None, stop: Optional[Callable[[], bool]] = None, wait: float = 20) -> None:
     """Ждёт запросов «Указать на экране» от своего пользователя, пока не истечёт подключение."""
+    from .picker_web import WebPicker
+
+    web = WebPicker()  # один браузер на всё подключение: вход на портал сохраняется
     while not (stop and stop()):
         try:
             r = http.get("/api/picker/next", params={"wait": wait})
@@ -532,7 +563,7 @@ def serve(http: Any, screen: Any = None, stop: Optional[Callable[[], bool]] = No
         if r.status_code == 401:
             raise RuntimeError("Подключение закончилось — получите новый код в дизайнере")
         if r.status_code == 200:
-            PickSession(http, r.json()["id"], screen).run()
+            PickSession(http, r.json()["id"], screen, web=web).run()
         elif r.status_code != 204:
             log.warning("Оркестратор ответил %s, повтор через 3 с", r.status_code)
             time.sleep(3)
@@ -563,6 +594,9 @@ def window(server: str = "") -> int:
     ensure_dpi_aware()
     import tkinter as tk
 
+    from .picker_web import WebPicker
+
+    web = WebPicker()
     root = tk.Tk()
     root.title("GebRPA — выбор элементов")
     root.resizable(False, False)
@@ -621,7 +655,7 @@ def window(server: str = "") -> int:
             if kind == "pick":
                 root.iconify()  # своё окно не должно закрывать нужную программу
                 try:
-                    PickSession(data[0], data[1], Screen(root)).run()
+                    PickSession(data[0], data[1], Screen(root), web=web).run()
                 finally:
                     idle.set()
             else:
@@ -635,4 +669,5 @@ def window(server: str = "") -> int:
     root.bind("<Return>", lambda e: connect() if str(button["state"]) == "normal" else None)
     pump()
     root.mainloop()
+    web.close()
     return 0

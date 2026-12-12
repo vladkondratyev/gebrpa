@@ -341,6 +341,89 @@ $f.Controls.AddRange(@($l, $t, $b)); [void]$f.ShowDialog()
         proc.kill()
 
 
+# ---------------------------------------------------------------- браузер
+PAGE = """<title>Портал</title><form><label for=s1>Сумма платежа</label><input id=s1 name=amount>
+<label>ИНН <input id=f83920183 placeholder="10 или 12 цифр"></label>
+<button type=button onclick="document.title='НАЖАТО'"><svg width=20 height=20><circle r=9 cx=10 cy=10 /></svg> Провести</button></form>
+<table id=list><tr><td>ООО Ромашка</td><td><button type=button>Открыть</button></td></tr>
+<tr><td>ИП Лютик</td><td><button type=button>Открыть</button></td></tr></table>
+<p class=total>Итого 1 250</p><label class=btn>Файл<input type=file hidden></label>
+<iframe name=inner srcdoc="<button data-testid=save>Сохранить</button>"></iframe>"""
+
+
+@pytest.fixture()
+def web():
+    from rpa_robot.picker_web import WebPicker
+
+    w = WebPicker(headless=True)
+    w.open("data:text/html;charset=utf-8," + __import__("urllib.parse").parse.quote(PAGE))
+    yield w
+    w.close()
+
+
+def _web_pick(web, block, target):
+    """Настоящий щелчок мышью; возвращает результат выбора."""
+    calls = {"n": 0}
+    box = target(web._page()).bounding_box()
+
+    def wait(ms, orig=web._page().wait_for_timeout):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            web._page().mouse.move(box["x"] + 12, box["y"] + box["height"] / 2)
+            web._page().mouse.click(box["x"] + 12, box["y"] + box["height"] / 2)
+        orig(ms)
+    page = web._page()
+    page.wait_for_timeout = wait
+    try:
+        return web.pick({"block": block}, lambda: True, timeout=10)
+    finally:
+        del page.wait_for_timeout
+
+
+def test_web_pick(web):
+    from rpa_engine.blocks.web import find
+
+    cases = [("web.fill", lambda p: p.locator("#s1"), "#s1"),
+             ("web.fill", lambda p: p.locator("input").nth(1), 'role=textbox[name="ИНН"]'),
+             ("web.click", lambda p: p.locator("button").first, 'role=button[name="Провести"]'),  # щелчок по значку
+             ("web.click", lambda p: p.locator("button").nth(2), 'tr:has-text("ИП Лютик") >> role=button[name="Открыть"]'),
+             ("web.extract_table", lambda p: p.locator("td").first, "#list"),
+             ("web.upload", lambda p: p.locator("label.btn"), 'input[type="file"]'),
+             ("web.click", lambda p: p.frame_locator("iframe").locator("button"), 'iframe[name="inner"] |> [data-testid="save"]')]
+    for block, target, want in cases:
+        res = _web_pick(web, block, target)
+        assert res, want
+        assert res["options"][0]["params"]["selector"] == want, res["options"]
+        for o in res["options"]:
+            n = find(web._page(), o["params"]["selector"]).count()
+            assert n == 1, o
+        assert web.test(want)["count"] == 1
+    assert web._page().title() == "Портал"  # страница щелчков не получила
+
+
+def test_web_blocks_work_inside_iframe():
+    from rpa_engine import Context, run_process
+
+    url = "data:text/html;charset=utf-8," + __import__("urllib.parse").parse.quote(PAGE)
+    r = run_process({"nodes": [{"id": "s", "type": "core.start", "params": {}},
+                               {"id": "o", "type": "web.open", "params": {"headless": True, "url": url}},
+                               {"id": "t", "type": "web.get_text", "params": {"selector": 'iframe[name="inner"] |> button', "result": "t"}},
+                               {"id": "e", "type": "core.end", "params": {}}], "outputs": ["t"],
+                     "edges": [{"source": a, "sourceHandle": "out", "target": b} for a, b in ("so", "ot", "te")]}, {},
+                    Context(log=lambda *a: None))
+    assert r.status == "success", r.error
+    assert r.outputs["t"] == "Сохранить"
+
+
+def test_web_start_accepts_only_http(client):
+    client.post("/api/agent/heartbeat", json={"name": "webbot", "os": "windows", "tags": [], "version": "0.12.0"})
+    bad = client.post("/api/picker", json={"block": "web.click", "robot": "webbot", "url": "file:///etc/passwd"})
+    assert bad.status_code == 422
+    s = client.post("/api/picker", json={"block": "web.click", "robot": "webbot", "url": "https://example.ru/a"}).json()
+    assert client.get(f"/api/picker/{s['id']}/job").json()["url"] == "https://example.ru/a"
+    client.delete(f"/api/picker/{s['id']}")
+
+
 # ---------------------------------------------------------------- окно выбора (Tk): в CI — Xvfb и Windows
 @pytest.mark.skipif(sys.platform == "darwin" or (os.name != "nt" and not os.environ.get("DISPLAY")), reason="нужен экран")
 def test_overlay_window():

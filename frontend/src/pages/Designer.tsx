@@ -261,7 +261,10 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
   const applyPick = (node: BlockNode, o: PickOption) => {
     const from = node.data.blockType;
     const def = byType[o.block];
-    if (!def) return;
+    if (!def) {
+      setStatus(`Блок ${o.block} не найден в каталоге — обновите страницу`);
+      return;
+    }
     const names = new Set(def.params.map((p) => p.name));
     const params: Record<string, unknown> = {};
     def.params.forEach((p) => { if (p.default !== null && p.default !== undefined) params[p.name] = p.default; });
@@ -276,6 +279,24 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
     }
     markDirty();
   };
+
+  /** Страница, на которой окажется робот перед этим блоком: ближайший «Открыть браузер» или «Перейти» выше по схеме. */
+  const startPage = (id: string): { url: string; browser: string } => {
+    const seen = new Set([id]);
+    const queue = [id];
+    let url = "";
+    while (queue.length) {
+      const cur = queue.shift()!;
+      const n = nodes.find((x) => x.id === cur);
+      if (cur !== id && n && /^web\.(open|goto)$/.test(n.data.blockType)) {
+        url = url || String(n.data.params.url || "");
+        if (n.data.blockType === "web.open") return { url: fillVars(url), browser: String(n.data.params.browser || "chromium") };
+      }
+      edges.filter((e) => e.target === cur && !seen.has(e.source)).forEach((e) => { seen.add(e.source); queue.push(e.source); });
+    }
+    return { url: fillVars(url), browser: "chromium" };
+  };
+  const fillVars = (s: string) => s.replace(/\{\{\s*([\p{L}\p{N}_]+)\s*\}\}/gu, (_, v) => showValue(meta.variables.find((x) => x.name === v)?.default));
 
   const definition = () => fromFlow(nodes, edges, meta);
 
@@ -477,6 +498,7 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
                 onChange={(patch) => updateNode(current.id, patch)}
                 onBreakpoint={() => toggleBreakpoint(current.id)}
                 onPick={(o) => applyPick(current, o)}
+                startPage={() => startPage(current.id)}
                 onDelete={() => {
                   setNodes((nds) => nds.filter((n) => n.id !== current.id));
                   setEdges((eds) => eds.filter((e) => e.source !== current.id && e.target !== current.id));
@@ -665,6 +687,7 @@ function NodeInspector({
   onDelete,
   onBreakpoint,
   onPick,
+  startPage,
 }: {
   node: BlockNode;
   def?: BlockDef;
@@ -672,6 +695,7 @@ function NodeInspector({
   onDelete: () => void;
   onBreakpoint: () => void;
   onPick: (o: PickOption) => void;
+  startPage: () => { url: string; browser: string };
 }) {
   const [picking, setPicking] = useState(false);
   useEffect(() => setPicking(false), [node.id]);
@@ -687,10 +711,10 @@ function NodeInspector({
       </label>
       {def.params.map((p) => (
         <ParamField key={p.name} p={p} value={node.data.params[p.name]} onChange={(v) => setParam(p.name, v)}
-                    onPick={p.picker && (p.picker !== "region" || def.type === "vision.ocr") ? () => setPicking(true) : undefined} />
+                    onPick={p.picker && (p.picker !== "region" || def.type === "vision.ocr") ? () => setPicking(true) : undefined} pickTitle={def.type.startsWith("web.") ? "🎯 Указать на странице" : "🎯 Указать на экране"} />
       ))}
       {picking && (
-        <PickerDialog block={def.type} onClose={() => setPicking(false)}
+        <PickerDialog block={def.type} page={startPage()} onClose={() => setPicking(false)}
                       onApply={(o) => { onPick(o); setPicking(false); }} />
       )}
       {def.error_output && (
@@ -712,7 +736,7 @@ function NodeInspector({
   );
 }
 
-function ParamField({ p, value, onChange, onPick }: { p: ParamDef; value: unknown; onChange: (v: unknown) => void; onPick?: () => void }) {
+function ParamField({ p, value, onChange, onPick, pickTitle }: { p: ParamDef; value: unknown; onChange: (v: unknown) => void; onPick?: () => void; pickTitle?: string }) {
   const label = (
     <span>
       {p.label}
@@ -736,7 +760,7 @@ function ParamField({ p, value, onChange, onPick }: { p: ParamDef; value: unknow
         ) : (
           <input aria-label={p.label} value={String(v)} onChange={(e) => onChange(e.target.value)} />
         )}
-        <button className="secondary small pick-button" onClick={onPick}>🎯 Указать на экране</button>
+        <button className="secondary small pick-button" onClick={onPick}>{pickTitle}</button>
         {p.help && <small className="muted">{p.help}</small>}
       </div>
     );
