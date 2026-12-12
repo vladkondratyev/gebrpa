@@ -149,6 +149,27 @@ def _as_str(text: str) -> str:
 
 
 # ---------------------------------------------------------------- Windows (pywinauto)
+def process_name(pid: int) -> str:
+    """Имя программы по номеру процесса (notepad.exe); пусто — если узнать нельзя. Без сторонних пакетов."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32")
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION — хватает и для чужих программ
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(size.value)
+        return buf.value.rsplit("\\", 1)[-1] if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)) else ""
+    finally:
+        k32.CloseHandle(handle)
+
+
 class _UiaItem:
     """Элемент для selectors.match(): свойства читаются по одному и только когда нужны (каждое — вызов COM)."""
 
@@ -191,12 +212,7 @@ def _uia_find(sel: Dict[str, str]) -> List[Any]:
         if sel.get("window") and not re.search(sel["window"], title):
             continue
         if sel.get("app"):
-            try:
-                import psutil  # pywinauto ставит его как зависимость
-
-                exe = psutil.Process(w.process_id()).name().lower()
-            except Exception:
-                exe = ""
+            exe = process_name(w.process_id()).lower()
             app = sel["app"].lower()
             if app not in (exe, exe.removesuffix(".exe")) and app not in title.lower():
                 continue

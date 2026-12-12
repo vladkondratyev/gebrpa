@@ -29,7 +29,7 @@ def windows() -> List[Dict[str, Any]]:
     import ctypes
     from ctypes import wintypes
 
-    import psutil
+    from rpa_engine.blocks.desktop import process_name
 
     user32, dwm = ctypes.windll.user32, ctypes.windll.dwmapi
     out: List[Dict[str, Any]] = []
@@ -53,10 +53,7 @@ def windows() -> List[Dict[str, Any]]:
         title = ctypes.create_unicode_buffer(512)
         user32.GetWindowTextW(wintypes.HWND(hwnd), title, 512)
         if pid.value not in names:
-            try:
-                names[pid.value] = psutil.Process(pid.value).name()
-            except Exception:
-                names[pid.value] = ""
+            names[pid.value] = process_name(pid.value)
         exe = names[pid.value]
         out.append({"hwnd": hwnd, "title": title.value, "pid": pid.value,
                     "app": exe[:-4] if exe.lower().endswith(".exe") else exe,

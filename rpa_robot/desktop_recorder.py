@@ -187,14 +187,11 @@ class WindowsHooks:  # pragma: no cover — проверяется на Windows
 
     @staticmethod
     def _info(ei: Any) -> Dict[str, Any]:
-        import psutil
+        from rpa_engine.blocks.desktop import process_name
         top = ei
         while top.parent is not None and top.parent.control_type not in (None, "Pane") and top.parent.parent is not None:
             top = top.parent
-        try:
-            exe = psutil.Process(ei.process_id).name()
-        except Exception:
-            exe = ""
+        exe = process_name(ei.process_id)
         try:
             pwd = bool(ei.element.GetCurrentPropertyValue(30019))  # UIA_IsPasswordPropertyId
         except Exception:

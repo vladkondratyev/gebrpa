@@ -320,6 +320,7 @@ $f.Controls.AddRange(@($l, $t, $b)); [void]$f.ShowDialog()
     proc = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)])
     try:
         w = _wait(lambda: next((w for w in picker_win.windows() if w["title"] == "GebRPA test form"), None), 60)
+        assert w["app"].lower() == "powershell"  # имя программы, а не только заголовок окна
         time.sleep(1)
         items = picker_win.snapshot(w["hwnd"])
         btn = next(i for i in items if i["control_type"] == "Button" and i["name"] == "Post")
