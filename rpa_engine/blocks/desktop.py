@@ -292,7 +292,8 @@ def _reveal(el: Any) -> bool:
         return True
     try:
         box = el.parent()
-        rows = box.children()
+        kind = el.element_info.control_type  # полоса прокрутки — тоже «сосед», и она видна всегда
+        rows = [x for x in box.children() if x.element_info.control_type == kind]
         target = next(i for i, x in enumerate(rows) if x == el)
         shown = next(i for i, x in enumerate(rows) if _on_screen(x))
         r = box.element_info.rectangle
