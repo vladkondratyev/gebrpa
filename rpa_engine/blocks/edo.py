@@ -267,7 +267,7 @@ def sbis_download(ctx: Context, p: P) -> None:
 @block("sbis.call", "СБИС: вызов метода API", CAT,
        params=SBIS_AUTH + [Param("method", "Метод", required=True, default="СБИС.ИнформацияОКонтрагенте"),
                            Param("params", "Параметры (выражение-словарь)", "expression", required=True,
-                                 default="{'Участник': {'СвЮЛ': {'ИНН': '7707083893', 'КПП': '773601001'}}}"),
+                                 default="{'Участник': {'СвЮЛ': {'ИНН': '0010100004', 'КПП': '773601001'}}}"),
                            Param("result", "Результат в", "variable", required=True, default="sbis_result")],
        description="Любой метод API Saby с той же сессией: отправка (ЗаписатьДокумент → ПодготовитьДействие → "
                    "ВыполнитьДействие), карточки контрагентов, отчётность.")
