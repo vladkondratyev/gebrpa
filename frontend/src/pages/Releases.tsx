@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { api, can, fmtTime, Me } from "../api";
 import { DiffView, ProcessDiff } from "../components";
+import { Check, CheckResult, RiskBadge } from "./MyRobots";
 
 type Rel = { id: number; process_id: number; process_name: string; env: string; version: number; previous: number | null;
   status: string; comment: string; requested_by: string; decided_by: string | null; decision_comment: string;
-  created_at: string; decided_at: string | null; diff?: ProcessDiff; diff_from?: number | null };
+  created_at: string; decided_at: string | null; diff?: ProcessDiff; diff_from?: number | null; check?: Check };
+const ENV: Record<string, string> = { prod: "прод", test: "тест", desktop: "ПК сотрудника" };
 
 const STATUS: Record<string, string> = { pending: "ждёт подтверждения", approved: "выложено", rejected: "отклонено", cancelled: "отменено" };
 
@@ -27,7 +29,7 @@ export default function Releases({ me }: { me: Me | null }) {
     <div className="page">
       <header className="page-head"><h1>Выкладка</h1><span className="spacer" />
         <label className="small"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> вся история</label></header>
-      <p className="muted lead">Заявки на выкладку версий процессов в тест и прод. Выкладку в прод подтверждает другой разработчик — не автор заявки (правило «четырёх глаз»). Перед решением посмотрите, что изменилось.</p>
+      <p className="muted lead">Заявки на выкладку версий процессов в тест и прод. Выкладку в прод подтверждает другой разработчик — не автор заявки (правило «четырёх глаз»). Перед решением посмотрите, что изменилось. Здесь же согласуются рискованные роботы сотрудников — их запускает на своём компьютере автор.</p>
       {err && <div className="error-box" onClick={() => setErr(null)}>{err}</div>}
       {list.length === 0 && <div className="empty">{all ? "Выкладок ещё не было." : "Заявок, ждущих подтверждения, нет."}</div>}
       {list.length > 0 && (
@@ -37,7 +39,7 @@ export default function Releases({ me }: { me: Me | null }) {
             {list.map((r) => (
               <tr key={r.id}>
                 <td><a href={`#/designer/${r.process_id}`}>{r.process_name}</a></td>
-                <td><span className={`env-badge env-${r.env}`}>{r.env === "prod" ? "прод" : "тест"}</span></td>
+                <td><span className={`env-badge env-${r.env}`}>{ENV[r.env]}</span></td>
                 <td>v{r.version}</td>
                 <td className="small">{r.requested_by}<div className="muted">{fmtTime(r.created_at)}</div></td>
                 <td className="small">{r.comment || "—"}</td>
@@ -51,8 +53,9 @@ export default function Releases({ me }: { me: Me | null }) {
       {open && (
         <div className="modal-backdrop" onClick={() => setOpen(null)}>
           <div className="modal wide" onClick={(e) => e.stopPropagation()}>
-            <h3>{open.process_name}: v{open.version} → {open.env === "prod" ? "прод" : "тест"}</h3>
+            <h3>{open.process_name}: v{open.version} → {ENV[open.env]}</h3>
             <p className="muted small">{open.diff_from ? `Сравнение с версией, которая сейчас в окружении (v${open.diff_from}).` : "В окружении ещё ничего нет — показан весь процесс."} Заявку создал {open.requested_by}{open.comment ? `: «${open.comment}»` : ""}.</p>
+            {open.check && <><h4>Проверка по правилам <RiskBadge level={open.check.level} allowed={!open.check.violations.length} /></h4><CheckResult c={open.check} /><h4>Что изменилось</h4></>}
             {open.diff && <DiffView d={open.diff} />}
             <div className="row end">
               <button className="secondary" onClick={() => setOpen(null)}>Закрыть</button>

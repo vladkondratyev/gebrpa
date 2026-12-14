@@ -28,12 +28,13 @@ def _as_dict(value: Any, what: str) -> Dict[str, Any]:
     return parsed
 
 
-def _client(p: P) -> Any:
+def _client(ctx: Context, p: P) -> Any:
     import httpx
 
     auth = (p["username"], p.get("password") or "") if p.get("username") else None
     return httpx.Client(timeout=float(p.get("timeout") or 60), verify=bool(p.get("verify", True)),
-                        auth=auth, follow_redirects=True)
+                        auth=auth, follow_redirects=True,
+                        event_hooks={"request": [ctx.policy.check_request]} if ctx.policy is not None else None)
 
 
 AUTH = [Param("username", "Логин (Basic)"), Param("password", "Пароль (секрет)", "secret",
@@ -80,7 +81,7 @@ def request(ctx: Context, p: P) -> None:
     if (p.get("tls") or "").startswith("ГОСТ"):
         r = gost_request(p["method"] or "GET", p["url"], kwargs, p)
     else:
-        with _client(p) as c:
+        with _client(ctx, p) as c:
             r = c.request(p["method"] or "GET", p["url"], **kwargs)
     if p["save_to"]:
         with open(os.path.expanduser(p["save_to"]), "wb") as f:
@@ -165,7 +166,7 @@ def soap(ctx: Context, p: P) -> None:
         headers = {"Content-Type": f'application/soap+xml; charset=utf-8; action="{p["action"] or ""}"'}
     else:
         headers = {"Content-Type": "text/xml; charset=utf-8", "SOAPAction": f'"{p["action"] or ""}"'}
-    with _client(p) as c:
+    with _client(ctx, p) as c:
         r = c.post(p["url"], content=str(p["envelope"]).encode("utf-8"), headers=headers)
     if r.status_code >= 400:
         fault = _fault(r.text)
@@ -284,7 +285,7 @@ def onec_query(ctx: Context, p: P) -> None:
         params["$filter"] = p["filter"]
     if p["select"]:
         params["$select"] = p["select"]
-    with _client(p) as c:
+    with _client(ctx, p) as c:
         r = c.get(url, params=params)
     if r.status_code >= 400:
         raise RuntimeError(f"1С ответила {r.status_code}: {r.text[:500]}")
@@ -305,7 +306,7 @@ def onec_query(ctx: Context, p: P) -> None:
 def onec_create(ctx: Context, p: P) -> None:
     base = p["base_url"].rstrip("/")
     data = p["data"] if isinstance(p["data"], dict) else json.loads(p["data"])
-    with _client(p) as c:
+    with _client(ctx, p) as c:
         if p["key"]:
             url = f"{base}/{quote(p['entity'])}(guid'{p['key']}')"
             r = c.patch(url, params={"$format": "json"}, json=data)

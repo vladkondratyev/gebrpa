@@ -24,8 +24,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .access import can_view, process_view, require_server_process
 from .models import Process, ProcessVersion, Release, Robot, get_session, utcnow
-from .security import DEVELOP, VIEW, Principal, audit
+from .security import DEVELOP, OPERATE, VIEW, Principal, audit
 
 router = APIRouter()
 ENVS = ("dev", "test", "prod")
@@ -118,7 +119,7 @@ def _proc(db: Session, pid: int) -> Process:
     return p
 
 
-@router.get("/api/processes/{pid}/diff", dependencies=[Depends(VIEW)])
+@router.get("/api/processes/{pid}/diff", dependencies=[Depends(process_view)])
 def diff_endpoint(pid: int, a: int = Query(..., ge=1), b: Optional[int] = Query(None, ge=1),
                   db: Session = Depends(get_session)) -> Dict[str, Any]:
     p = _proc(db, pid)
@@ -151,7 +152,7 @@ def environments(db: Session, p: Process) -> Dict[str, Any]:
             "pending": [release_out(r, db) for r in pending], "four_eyes": {e: four_eyes(e) for e in ("test", "prod")}}
 
 
-@router.get("/api/processes/{pid}/environments", dependencies=[Depends(VIEW)])
+@router.get("/api/processes/{pid}/environments", dependencies=[Depends(process_view)])
 def env_endpoint(pid: int, db: Session = Depends(get_session)) -> Dict[str, Any]:
     return environments(db, _proc(db, pid))
 
@@ -175,6 +176,7 @@ def _apply(db: Session, p: Process, r: Release, who: Principal) -> None:
 def request_release(pid: int, body: ReleaseIn, db: Session = Depends(get_session),
                     who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
     p = _proc(db, pid)
+    require_server_process(p)
     version = body.version or (p.test_version if body.env == "prod" and p.test_version else p.version)
     if version_definition(db, p, version) is None:
         raise HTTPException(404, f"Версии {version} нет")
@@ -199,25 +201,33 @@ def request_release(pid: int, body: ReleaseIn, db: Session = Depends(get_session
     return release_out(r, db)
 
 
-@router.get("/api/releases", dependencies=[Depends(VIEW)])
+@router.get("/api/releases")
 def list_releases(status: str = Query("pending", pattern="^(pending|all)$"), limit: int = Query(100, le=500),
-                  db: Session = Depends(get_session)) -> List[Dict[str, Any]]:
+                  db: Session = Depends(get_session), who: Principal = Depends(VIEW)) -> List[Dict[str, Any]]:
     q = select(Release).order_by(Release.id.desc()).limit(limit)
     if status == "pending":
         q = q.where(Release.status == "pending")
+    if not who.can("developer"):  # заявки на чужих личных роботов видят только те, кто их рассматривает
+        q = q.where((Release.env != "desktop") | (Release.requested_by == who.username))
     return [release_out(r, db) for r in db.execute(q).scalars()]
 
 
-@router.get("/api/releases/{rid}", dependencies=[Depends(VIEW)])
-def get_release(rid: int, db: Session = Depends(get_session)) -> Dict[str, Any]:
+@router.get("/api/releases/{rid}")
+def get_release(rid: int, db: Session = Depends(get_session), who: Principal = Depends(VIEW)) -> Dict[str, Any]:
     r = db.get(Release, rid)
     if r is None:
         raise HTTPException(404, "Заявка не найдена")
     p = _proc(db, r.process_id)
+    if not can_view(p, who):
+        raise HTTPException(404, "Заявка не найдена")
     base = r.previous if r.status == "approved" else getattr(p, f"{r.env}_version")
     out = release_out(r, db)
     new = version_definition(db, p, r.version) or {}
     out["diff_from"] = base
+    if r.env == "desktop":
+        from .desktop import check_process
+
+        out["check"] = check_process(db, p, r.version)
     out["diff"] = diff(version_definition(db, p, base) or {}, new) if base else diff({}, new)
     return out
 
@@ -240,6 +250,10 @@ def _decide(db: Session, rid: int, who: Principal) -> Tuple[Release, Process]:
 @router.post("/api/releases/{rid}/approve")
 def approve(rid: int, body: DecisionIn, db: Session = Depends(get_session), who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
     r, p = _decide(db, rid, who)
+    if r.env == "desktop":  # пока заявка ждала, могли измениться правила или уровень робота
+        from .desktop import recheck
+
+        recheck(db, p, r)
     r.decision_comment = body.comment
     _apply(db, p, r, who)
     return release_out(r, db)
@@ -255,7 +269,7 @@ def reject(rid: int, body: DecisionIn, db: Session = Depends(get_session), who: 
 
 
 @router.post("/api/releases/{rid}/cancel")
-def cancel(rid: int, db: Session = Depends(get_session), who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
+def cancel(rid: int, db: Session = Depends(get_session), who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
     r = db.get(Release, rid)
     if r is None or r.status != "pending":
         raise HTTPException(409, "Нечего отменять")

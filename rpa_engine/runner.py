@@ -18,13 +18,15 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import traceback
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import recording, sandbox
 from .context import Cancelled, Context
+from .policy import PolicyViolation
 from .registry import get_block
 
 MAX_STEPS = 1_000_000
@@ -42,6 +44,7 @@ class RunResult:
     error: Optional[str] = None
     failed_node: Optional[str] = None
     steps: int = 0
+    policy_violation: bool = False  # остановлен политикой личных роботов
 
 
 def validate(definition: Dict[str, Any]) -> List[str]:
@@ -91,6 +94,38 @@ def validate(definition: Dict[str, Any]) -> List[str]:
             errors.append(f"Из выхода «{key[1]}» блока {key[0]} идёт больше одного ребра")
         seen_handles.add(key)
     return errors
+
+
+_SECRET_CALL = re.compile(r"""secret\(\s*['"]([^'"]+)['"]\s*\)""")
+
+
+def referenced_secrets(definition: Dict[str, Any]) -> Set[str]:
+    """Имена секретов, на которые ссылается процесс: параметры вида «secret» и вызовы secret('…')."""
+    names: Set[str] = set()
+
+    def walk(v: Any) -> None:
+        if isinstance(v, str):
+            names.update(_SECRET_CALL.findall(v))
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+
+    walk(definition)
+    for node in definition.get("nodes") or []:
+        try:
+            bdef = get_block(node.get("type", ""))
+        except KeyError:
+            continue
+        params = node.get("params") or {}
+        for prm in bdef.params:
+            if prm.kind == "secret":
+                val = params.get(prm.name, prm.default)
+                if isinstance(val, str) and val.strip() and "{{" not in val:
+                    names.add(val.strip())
+    return names
 
 
 def _is_empty(value: Any) -> bool:
@@ -147,6 +182,8 @@ def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Cont
                 dbg.before(ctx, current)
             try:
                 params = _resolve_params(ctx, bdef, node.get("params") or {})
+                if ctx.policy is not None:
+                    ctx.policy.before(ctx, bdef, params)
                 mock = sandbox.mock_for(ctx, node)
                 if mock is not None:
                     handle = sandbox.apply_mock(ctx, bdef, params, mock)
@@ -159,7 +196,8 @@ def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Cont
                 if dbg is not None:
                     dbg.after(ctx, current, None, message)
                 ctx.vars["last_error"] = message
-                target = edges.get((current, "error")) if bdef.error_output else None
+                violation = isinstance(exc, PolicyViolation)  # запрет политики веткой «ошибка» не обойти
+                target = edges.get((current, "error")) if bdef.error_output and not violation else None
                 ctx.log(message, "error")
                 _capture_error_artifacts(ctx)
                 if target is None:
@@ -170,6 +208,7 @@ def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Cont
                         failed_node=current,
                         outputs=_outputs(ctx, definition),
                         steps=steps,
+                        policy_violation=violation,
                     )
                 current = target
                 continue

@@ -1,7 +1,7 @@
 name: Windows
 
 # Проверка выбора элементов на настоящих окнах Windows и сборка GebRPA без установки Python
-# (GebRPA Picker.exe и gebrpa-robot.exe). Архив — в артефактах запуска.
+# (GebRPA Picker.exe, GebRPA Desktop.exe и gebrpa-robot.exe). Архив — в артефактах запуска.
 on:
   push:
     branches: [main, "feature/**"]
@@ -26,7 +26,7 @@ jobs:
           cache: pip
       - name: Зависимости
         run: >
-          pip install -r requirements.txt pytest pyinstaller pywinauto opencv-python-headless numpy pillow pyautogui
+          pip install -r requirements.txt -r requirements-desktop.txt pytest pyinstaller pywinauto opencv-python-headless numpy pillow pyautogui
           pytesseract pypdf pypdfium2 python-docx
       - name: Выбор элементов на живых окнах
         timeout-minutes: 6
@@ -34,6 +34,9 @@ jobs:
       - name: Мышь и прокрутка на живых окнах
         timeout-minutes: 4
         run: python -m pytest -v -rs -x -o faulthandler_timeout=45 tests/test_v13.py
+      - name: Личные роботы
+        timeout-minutes: 4
+        run: python -m pytest -v -rs -x -o faulthandler_timeout=45 tests/test_desktop.py
       - name: Сборка
         run: pyinstaller --noconfirm packaging/windows/gebrpa.spec
       - name: Проверка сборки
@@ -41,6 +44,9 @@ jobs:
         run: |
           $p = Start-Process "dist/GebRPA/GebRPA Picker.exe" "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "GebRPA Picker: код $($p.ExitCode)" }
+          $p = Start-Process "dist/GebRPA/GebRPA Desktop.exe" "--selftest" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "GebRPA Desktop: окно не открылось за 2 минуты" }
+          if ($p.ExitCode -ne 0) { throw "GebRPA Desktop: код $($p.ExitCode)" }
           '{"nodes":[{"id":"s","type":"core.start","params":{}},{"id":"d","type":"date.now","params":{"zone":"Europe/Moscow","result":"d"}},{"id":"e","type":"core.end","params":{}}],"edges":[{"source":"s","sourceHandle":"out","target":"d"},{"source":"d","sourceHandle":"out","target":"e"}],"variables":[],"outputs":[]}' | Out-File p.json -Encoding utf8NoBOM
           & dist/GebRPA/gebrpa-robot.exe run p.json
           if ($LASTEXITCODE -ne 0) { throw "gebrpa-robot: код $LASTEXITCODE" }

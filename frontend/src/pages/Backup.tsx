@@ -4,7 +4,7 @@ import { api, getToken } from "../api";
 type Res = { dry_run: boolean; source: { app_version: string; created_at: string; created_by: string; secrets: string };
   result: Record<string, { created: number; updated: number; skipped: number }> };
 const NAMES: Record<string, string> = { processes: "Процессы", schedules: "Расписания", triggers: "Триггеры", queues: "Очереди",
-  secrets: "Секреты", ai_connections: "Модели ИИ", ocr_templates: "OCR-шаблоны", block_packages: "Пакеты блоков", users: "Пользователи" };
+  secrets: "Секреты", ai_connections: "Модели ИИ", ocr_templates: "OCR-шаблоны", block_packages: "Пакеты блоков", users: "Пользователи", desktop_policies: "Правила личных роботов" };
 
 export default function Backup() {
   const [pass, setPass] = useState("");

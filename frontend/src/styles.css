@@ -414,3 +414,15 @@ label.button { cursor: pointer; display: inline-flex; align-items: center; }
 .pick-option > div { min-width: 0; }
 .pick-option code { word-break: break-word; }
 .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+/* ---------- роботы сотрудников ---------- */
+.env-desktop { background: #e0f2fe; color: #075985; text-transform: none; letter-spacing: 0; }
+.risk { display: inline-block; text-transform: none; letter-spacing: 0; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; vertical-align: middle; }
+.risk-green { background: var(--ok-bg); color: var(--ok); } .risk-yellow { background: var(--warn-bg); color: #92400e; } .risk-red { background: #fee2e2; color: #b91c1c; }
+.bad { color: #b91c1c; }
+.check-list { margin: 8px 0; padding-left: 18px; } .check-list li { margin: 4px 0; } .check-list .warn { color: #92400e; } .check-list .good { color: var(--ok); }
+.connect-box { display: flex; align-items: center; gap: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 18px; margin-bottom: 14px; }
+.connect-box ol { flex: 1; margin: 0; padding-left: 18px; } .pair-code { font: 700 24px var(--mono); letter-spacing: .06em; }
+.my-foot { margin-top: 22px; } .device { padding: 8px 0; border-top: 1px solid var(--border); }
+.tabs-inline.narrow { max-width: 560px; margin-bottom: 14px; } .policies { display: grid; gap: 10px; } .policies ul { margin: 8px 0; padding-left: 18px; }
+.table td.actions.stack { white-space: normal; width: 120px; } .table td.actions.stack > * { display: block; width: 100%; margin: 0 0 4px; }

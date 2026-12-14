@@ -55,7 +55,7 @@ export default function Jobs({ processId }: { processId?: number }) {
                   <StatusBadge status={j.status} />
                 </td>
                 <td>{j.executed_by || <span className="muted">{j.robot_name || "любой"}</span>}</td>
-                <td>{j.source === "schedule" ? "расписание" : "вручную"}</td>
+                <td>{j.source === "schedule" ? "расписание" : j.source === "desktop" ? "на ПК сотрудника" : "вручную"}</td>
                 <td>{fmtTime(j.created_at)}</td>
                 <td>{duration(j.started_at, j.finished_at)}</td>
               </tr>

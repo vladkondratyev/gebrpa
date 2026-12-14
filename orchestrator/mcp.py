@@ -51,12 +51,13 @@ def _find_process(db: Session, ref: Any) -> Process:
         p = db.execute(select(Process).where(Process.name == ref)).scalar_one_or_none()
         if p is None:  # без учёта регистра и по части названия, если совпадение единственное
             low = ref.strip().lower()
-            cands = [x for x in db.execute(select(Process)).scalars() if low in x.name.lower()]
+            cands = [x for x in db.execute(select(Process).where(Process.level != "personal")).scalars()
+                     if low in x.name.lower()]
             p = cands[0] if len(cands) == 1 else None
             if len(cands) > 1:
                 raise ToolError("Под название подходит несколько процессов: " + "; ".join(
                     f"{x.id} — {x.name}" for x in cands[:10]) + ". Укажите id.")
-    if p is None:
+    if p is None or p.level == "personal":  # личные роботы работают только на компьютере владельца
         raise ToolError(f"Процесс «{ref}» не найден. Список — инструмент list_processes.")
     return p
 
@@ -83,7 +84,7 @@ def _job_view(db: Session, j: Job, log_lines: int = 20) -> Dict[str, Any]:
 # ---------------------------------------------------------------- инструменты
 def t_list_processes(db: Session, who: Principal, args: Dict[str, Any]) -> Any:
     q = str(args.get("query") or "").strip().lower()
-    procs = db.execute(select(Process).order_by(Process.name)).scalars().all()
+    procs = db.execute(select(Process).where(Process.level != "personal").order_by(Process.name)).scalars().all()
     if q:
         procs = [p for p in procs if q in p.name.lower() or q in (p.description or "").lower()]
     return {"processes": [{"id": p.id, "name": p.name, "description": (p.description or "")[:300]} for p in procs[:200]]}
@@ -129,13 +130,13 @@ def t_run_process(db: Session, who: Principal, args: Dict[str, Any]) -> Any:
 
 def t_get_job(db: Session, who: Principal, args: Dict[str, Any]) -> Any:
     j = db.get(Job, int(args.get("job_id") or 0))
-    if j is None:
+    if j is None or j.source == "desktop":  # запуски личных роботов — только в интерфейсе, владельцу
         raise ToolError("Запуск не найден")
     return _job_view(db, j, log_lines=int(args.get("log_lines") or 30))
 
 
 def t_list_jobs(db: Session, who: Principal, args: Dict[str, Any]) -> Any:
-    q = select(Job).order_by(Job.id.desc()).limit(min(int(args.get("limit") or 20), 100))
+    q = select(Job).where(Job.source != "desktop").order_by(Job.id.desc()).limit(min(int(args.get("limit") or 20), 100))
     if args.get("process"):
         q = q.where(Job.process_id == _find_process(db, args["process"]).id)
     if args.get("status"):
@@ -147,7 +148,7 @@ def t_cancel_job(db: Session, who: Principal, args: Dict[str, Any]) -> Any:
     if not who.can("operator"):
         raise ToolError("Недостаточно прав: отменять запуски может роль «оператор» и выше")
     j = db.get(Job, int(args.get("job_id") or 0))
-    if j is None:
+    if j is None or j.source == "desktop":  # запуски личных роботов — только в интерфейсе, владельцу
         raise ToolError("Запуск не найден")
     if j.status == "queued":
         j.status, j.finished_at, j.error = "cancelled", utcnow(), "Отменён до запуска"

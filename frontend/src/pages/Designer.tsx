@@ -15,8 +15,9 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, BlockDef, Definition, fetchBlob, fmtTime, ParamDef, Process } from "../api";
+import { api, BlockDef, can, Definition, fetchBlob, fmtTime, Me, ParamDef, Process } from "../api";
 import { navigate } from "../App";
+import { Check, CheckResult, publish, RiskBadge } from "./MyRobots";
 import { DiffView, parseValue, ProcessDiff, RunDialog, showValue } from "../components";
 import { PickerDialog, PickOption, renameOutput } from "./Picker";
 import { DebugPanel, DebugState, TestCase, TestsSection } from "./DebugPanel";
@@ -156,7 +157,7 @@ function fromFlow(nodes: BlockNode[], edges: Edge[], base: Definition): Definiti
   };
 }
 
-export default function Designer(props: { processId: number; focusNode: string | null }) {
+export default function Designer(props: { processId: number; focusNode: string | null; me: Me | null }) {
   return (
     <ReactFlowProvider>
       <DesignerInner {...props} />
@@ -164,7 +165,7 @@ export default function Designer(props: { processId: number; focusNode: string |
   );
 }
 
-function DesignerInner({ processId, focusNode }: { processId: number; focusNode: string | null }) {
+function DesignerInner({ processId, focusNode, me }: { processId: number; focusNode: string | null; me: Me | null }) {
   const [catalog, setCatalog] = useState<BlockDef[]>([]);
   const [proc, setProc] = useState<Process | null>(null);
   const [meta, setMeta] = useState<Definition>({ variables: [], outputs: [], nodes: [], edges: [] });
@@ -175,6 +176,13 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
   const [errors, setErrors] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const personal = proc?.level === "personal";  // робот сотрудника: проверяется правилами и уходит на его компьютер
+  const [blocked, setBlocked] = useState<Record<string, string>>({});
+  const [verdict, setVerdict] = useState<{ c: Check; ask?: boolean; done?: string; fail?: string } | null>(null);
+  const [comment, setComment] = useState("");
+  useEffect(() => {
+    if (personal) api<{ blocked: Record<string, string> }>("/api/desktop/palette").then((r) => setBlocked(r.blocked)).catch(() => {});
+  }, [personal]);
   const [secretNames, setSecretNames] = useState<string[]>([]);
   const [debugOpen, setDebugOpen] = useState(false);
   const [debugState, setDebugState] = useState<DebugState | null>(null);
@@ -340,6 +348,24 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
     const bad = new Set(r.errors.map((e) => e.split(" ")[0]));
     setNodes((nds) => nds.map((n) => ({ ...n, data: { ...n.data, invalid: bad.has(n.id) } })));
     setStatus(r.ok ? "Ошибок не найдено" : null);
+    if (personal && r.ok && proc?.can_edit) setVerdict({ c: await api<Check>(`/api/desktop/processes/${processId}/check`, { method: "POST" }) });
+  };
+
+  const publishRobot = async () => {
+    if (!dirty && proc?.desktop_version === proc?.version) { setStatus("Эта версия уже на вашем компьютере"); return; }
+    if (dirty && !(await save())) return;
+    try {
+      const c = await api<Check>(`/api/desktop/processes/${processId}/check`, { method: "POST" });
+      setVerdict({ c, ask: true });
+    } catch (e) { setStatus((e as Error).message); }
+  };
+  const confirmPublish = async () => {
+    try {
+      setVerdict({ c: verdict!.c, done: await publish(processId, comment) });
+      const fresh = await api<Process>(`/api/processes/${processId}`);
+      setProc((p) => (p ? { ...p, desktop_version: fresh.desktop_version } : p));
+    }
+    catch (e) { setVerdict({ c: verdict!.c, fail: (e as Error).message }); }
   };
 
   const run = async () => {
@@ -493,8 +519,8 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
     <VarsCtx.Provider value={vars}>
       <div className="designer">
         <div className="designer-bar">
-          <a href="#/processes" className="link" onClick={(e) => { if (dirty && !confirm("Есть несохранённые изменения. Уйти?")) e.preventDefault(); }}>
-            ← Процессы
+          <a href={personal ? "#/my" : "#/processes"} className="link" onClick={(e) => { if (dirty && !confirm("Есть несохранённые изменения. Уйти?")) e.preventDefault(); }}>
+            {personal ? "← Мои роботы" : "← Процессы"}
           </a>
           <strong>{proc.name}</strong>
           <span className="muted">v{proc.version}{dirty ? " · не сохранено" : ""}</span>
@@ -503,12 +529,12 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
           {fixes.length > 0 && <button className="warn-chip" onClick={() => setFixesOpen(true)}>Робот исправил селекторы: {fixes.length}</button>}
           <button className="secondary" onClick={() => setAssistOpen(!assistOpen)} title="Попросите изменить процесс или объяснить, что он делает">✨ Помощник</button>
           <button className="secondary" onClick={check}>Проверить</button>
-          <button className="secondary" onClick={() => setDebugOpen(!debugOpen)}>🐞 Отладка</button>
-          <button className="secondary" onClick={save} disabled={!dirty}>Сохранить</button>
-          <button onClick={run}>▶ Запустить</button>
+          {(!personal || can(me, "developer")) && <button className="secondary" onClick={() => setDebugOpen(!debugOpen)}>🐞 Отладка</button>}
+          <button className="secondary" onClick={save} disabled={!dirty || proc.can_edit === false}>Сохранить</button>
+          {personal ? proc.can_edit && <button onClick={publishRobot}>На мой компьютер</button> : <button onClick={run}>▶ Запустить</button>}
         </div>
         <div className="designer-body">
-          <Palette catalog={catalog} onAdd={(t) => addBlock(t)} />
+          <Palette catalog={personal ? catalog.filter((b) => !blocked[b.type]) : catalog} onAdd={(t) => addBlock(t)} />
           <div className="canvas" ref={wrapper} onDrop={onDrop} onDragOver={(e) => e.preventDefault()}>
             <ReactFlow
               onNodeDoubleClick={(_, n) => toggleBreakpoint(n.id)}
@@ -629,6 +655,22 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
               setStatus("Схема изменена помощником — проверьте и сохраните");
               setTimeout(() => flow.fitView({ padding: 0.2, maxZoom: 1.1 }), 100);
             }} />
+        )}
+        {verdict && (
+          <div className="modal-backdrop" onClick={() => setVerdict(null)}>
+            <div className="modal" onClick={(e) => e.stopPropagation()}>
+              <h3>{verdict.done ? "Готово" : "Проверка робота"} <RiskBadge level={verdict.c.level} allowed={!verdict.c.violations.length} /></h3>
+              {verdict.done ? <p>{verdict.done} <a href="#/my">К моим роботам</a></p> : <CheckResult c={verdict.c} />}
+              {verdict.fail && <div className="error-box">{verdict.fail}</div>}
+              {verdict.ask && !verdict.c.violations.length && !verdict.c.errors.length && verdict.c.approval &&
+                <label className="field"><span>Зачем нужен робот — это прочитает согласующий</span><textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} /></label>}
+              <div className="row end">
+                <button className="secondary" onClick={() => setVerdict(null)}>Закрыть</button>
+                {verdict.ask && !verdict.c.violations.length && !verdict.c.errors.length &&
+                  <button onClick={confirmPublish}>{verdict.c.approval ? "Отправить на согласование" : "Опубликовать"}</button>}
+              </div>
+            </div>
+          </div>
         )}
         {running && (
           <RunDialog
@@ -1060,8 +1102,8 @@ function Versions({ proc }: { proc: Process }) {
   );
   return (
     <>
-      <h4>Окружения</h4>
-      {envs && (
+      {proc.level !== "personal" && <h4>Окружения</h4>}
+      {envs && proc.level !== "personal" && (
         <div className="envs small">
           <div>Разработка: <b>v{envs.dev}</b> · тест: <b>{envs.test ? `v${envs.test}` : "—"}</b> · прод: <b>{envs.prod ? `v${envs.prod}` : "—"}</b></div>
           {envs.pending.map((r) => (

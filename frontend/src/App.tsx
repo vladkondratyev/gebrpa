@@ -8,7 +8,9 @@ import JobDetail from "./pages/JobDetail";
 import Jobs from "./pages/Jobs";
 import Models from "./pages/Models";
 import Marketplace from "./pages/Marketplace";
+import DesktopAdmin from "./pages/DesktopAdmin";
 import Discovery from "./pages/Discovery";
+import MyRobots from "./pages/MyRobots";
 import OcrTemplates from "./pages/OcrTemplates";
 import Privacy from "./pages/Privacy";
 import Releases from "./pages/Releases";
@@ -43,6 +45,7 @@ const NAV: { title: string; items: NavItem[] }[] = [
     title: "Автоматизация",
     items: [
       { href: "#/tasks", label: "Задачи", match: ["#/tasks"], badge: true },
+      { href: "#/my", label: "Мои роботы", match: ["#/my"] },
       { href: "#/processes", label: "Процессы", match: ["#/processes", "#/designer"] },
       { href: "#/templates", label: "Шаблоны", match: ["#/templates"] },
       { href: "#/jobs", label: "Запуски", match: ["#/jobs"] },
@@ -58,6 +61,7 @@ const NAV: { title: string; items: NavItem[] }[] = [
       { href: "#/analytics", label: "Аналитика", match: ["#/analytics"] },
       { href: "#/discovery", label: "Поиск процессов", match: ["#/discovery"], role: "developer" },
       { href: "#/robots", label: "Роботы", match: ["#/robots"] },
+      { href: "#/desktop", label: "Роботы сотрудников", match: ["#/desktop"], role: "developer" },
     ],
   },
   {
@@ -112,7 +116,7 @@ export default function App() {
 
   let page;
   if (parts[0] === "designer" && parts[1]) {
-    page = <Designer key={parts[1]} processId={Number(parts[1])} focusNode={params.get("node")} />;
+    page = <Designer key={parts[1]} me={me} processId={Number(parts[1])} focusNode={params.get("node")} />;
   } else if (parts[0] === "jobs" && parts[1]) {
     page = <JobDetail key={parts[1]} jobId={Number(parts[1])} me={me} />;
   } else if (parts[0] === "jobs") {
@@ -122,7 +126,7 @@ export default function App() {
   } else if (parts[0] === "triggers") page = <Triggers />;
   else if (parts[0] === "robots") page = <Robots />;
   else if (parts[0] === "schedules") page = <Schedules />;
-  else if (parts[0] === "templates") page = <Templates />;
+  else if (parts[0] === "templates") page = <Templates me={me} personal={params.get("personal") === "1"} />;
   else if (parts[0] === "queues") page = <Queues queueId={parts[1] ? Number(parts[1]) : undefined} />;
   else if (parts[0] === "analytics") page = <Analytics />;
   else if (parts[0] === "secrets") page = <Secrets />;
@@ -135,7 +139,9 @@ export default function App() {
   else if (parts[0] === "privacy") page = <Privacy />;
   else if (parts[0] === "releases") page = <Releases me={me} />;
   else if (parts[0] === "backup") page = <Backup />;
-  else page = <Processes />;
+  else if (parts[0] === "my") page = <MyRobots me={me} />;
+  else if (parts[0] === "desktop") page = <DesktopAdmin me={me} />;
+  else page = <Processes me={me} />;
 
   const logout = () => {
     setToken("");

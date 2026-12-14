@@ -23,8 +23,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import services
+from .access import PERSONAL_OR_DEVELOPER
 from .models import Robot, get_session
-from .security import DEVELOP, Principal, audit, auth_enabled, principal_from_token, token_hash
+from .security import Principal, audit, auth_enabled, principal_from_token, token_hash
 
 router = APIRouter()
 
@@ -99,12 +100,13 @@ def pending_for_robot(name: str) -> Optional[str]:
 
 # ================================================================ дизайнер
 @router.get("/api/picker/targets")
-def targets(who: Principal = Depends(DEVELOP), db: Session = Depends(get_session)) -> Dict[str, Any]:
+def targets(who: Principal = Depends(PERSONAL_OR_DEVELOPER), db: Session = Depends(get_session)) -> Dict[str, Any]:
     with _lock:
         _gc()
         pc = _computer(who.username)
     robots = []
-    for r in db.execute(select(Robot).order_by(Robot.name)).scalars():
+    # на роботах выбирают разработчики; у сотрудника — только свой компьютер
+    for r in db.execute(select(Robot).order_by(Robot.name)).scalars() if who.can("developer") else []:
         if services.robot_online(r):
             locked = any(t.startswith("desktop=") for t in r.tags or [])
             robots.append({"name": r.name, "os": r.os, "busy": bool(r.current_job_id),
@@ -114,7 +116,7 @@ def targets(who: Principal = Depends(DEVELOP), db: Session = Depends(get_session
 
 
 @router.post("/api/picker/code", status_code=201)
-def new_code(who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
+def new_code(who: Principal = Depends(PERSONAL_OR_DEVELOPER)) -> Dict[str, Any]:
     raw = "".join(pysecrets.choice(CODE_ALPHABET) for _ in range(8))
     with _lock:
         _gc()
@@ -134,10 +136,12 @@ class StartIn(BaseModel):
 
 
 @router.post("/api/picker", status_code=201)
-def start(body: StartIn, who: Principal = Depends(DEVELOP), db: Session = Depends(get_session)) -> Dict[str, Any]:
+def start(body: StartIn, who: Principal = Depends(PERSONAL_OR_DEVELOPER), db: Session = Depends(get_session)) -> Dict[str, Any]:
     if body.block not in PARAMS:
         raise HTTPException(422, "Для этого блока выбор на экране не поддерживается")
     if body.robot:
+        if not who.can("developer"):
+            raise HTTPException(403, "Выбирать элементы на роботах могут разработчики. Подключите свой компьютер")
         r = db.execute(select(Robot).where(Robot.name == body.robot)).scalar_one_or_none()
         if r is None or not services.robot_online(r):
             raise HTTPException(409, f"Робот «{body.robot}» не на связи")
@@ -164,7 +168,7 @@ def _own(sid: str, who: Principal) -> PickSession:
 
 
 @router.get("/api/picker/{sid}/state")
-def state(sid: str, who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
+def state(sid: str, who: Principal = Depends(PERSONAL_OR_DEVELOPER)) -> Dict[str, Any]:
     with _lock:
         s = _own(sid, who)
         s.touched = time.time()
@@ -180,7 +184,7 @@ class CommandIn(BaseModel):
 
 
 @router.post("/api/picker/{sid}/command")
-def command(sid: str, body: CommandIn, who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
+def command(sid: str, body: CommandIn, who: Principal = Depends(PERSONAL_OR_DEVELOPER)) -> Dict[str, Any]:
     if body.action == "test" and body.block not in PARAMS:
         raise HTTPException(422, "Этот блок нельзя проверить на экране")
     with _lock:
@@ -196,7 +200,7 @@ def command(sid: str, body: CommandIn, who: Principal = Depends(DEVELOP)) -> Dic
 
 
 @router.delete("/api/picker/{sid}", status_code=204)
-def close(sid: str, who: Principal = Depends(DEVELOP)) -> Response:
+def close(sid: str, who: Principal = Depends(PERSONAL_OR_DEVELOPER)) -> Response:
     with _lock:
         _own(sid, who)
         _sessions.pop(sid, None)  # агент получит 404 и уберёт окно

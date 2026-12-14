@@ -7,7 +7,7 @@
 
 Что внутри (backup.json в zip): процессы со всеми версиями и выкладками test/prod, расписания, триггеры (с токенами
 вебхуков — адреса у интеграций не меняются), очереди (настройки, без элементов), секреты, подключения к моделям ИИ,
-OCR-шаблоны, пакеты блоков маркетплейса, пользователи (с хэшами паролей, без API-токенов).
+OCR-шаблоны, пакеты блоков маркетплейса, пользователи (с хэшами паролей, без API-токенов), политики личных роботов.
 Не входят: запуски, журналы, скриншоты, элементы очередей, задачи сотрудникам, данные Task Mining — это рабочие данные.
 
 Секреты в архиве зашифрованы ключом из пароля архива (PBKDF2-SHA256, 390 000 итераций → Fernet), а не ключом сервера:
@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import (AIConnection, BlockPackage, OcrTemplate, Process, ProcessVersion, Schedule, Secret, Trigger, User,
+from .models import (AIConnection, BlockPackage, DesktopPolicy, OcrTemplate, Process, ProcessVersion, Schedule, Secret, Trigger, User,
                      WorkQueue, get_session, utcnow)
 from .security import ADMIN, Principal, audit, decrypt, encrypt
 
@@ -62,6 +62,7 @@ def build_backup(db: Session, passphrase: str = "", who: str = "") -> bytes:
     for p in db.execute(select(Process).order_by(Process.id)).scalars():
         vers = db.execute(select(ProcessVersion).where(ProcessVersion.process_id == p.id).order_by(ProcessVersion.version)).scalars()
         procs.append({"name": p.name, "description": p.description, "minutes_saved": p.minutes_saved or 0,
+                      "level": p.level, "owner": p.owner, "stopped": p.stopped,
                       "version": p.version, "test_version": p.test_version, "prod_version": p.prod_version,
                       "definition": p.definition,
                       "versions": [{"version": v.version, "definition": v.definition, "author": v.author,
@@ -87,6 +88,8 @@ def build_backup(db: Session, passphrase: str = "", who: str = "") -> bytes:
                            for b in db.execute(select(BlockPackage)).scalars()],
         "users": [{"username": u.username, "full_name": u.full_name, "password_hash": u.password_hash, "role": u.role,
                    "source": u.source, "active": u.active} for u in db.execute(select(User)).scalars()],
+        "desktop_policies": [{"name": d.name, "is_default": d.is_default, "users": d.users, "rules": d.rules}
+                             for d in db.execute(select(DesktopPolicy)).scalars()],
         "secrets": [],
     }
     skipped = []
@@ -133,14 +136,16 @@ def restore_backup(db: Session, archive: bytes, passphrase: str = "", overwrite_
         except Exception:
             raise HTTPException(401, "Неверный пароль архива") from None
     st = {k: {"created": 0, "updated": 0, "skipped": 0} for k in
-          ("processes", "schedules", "triggers", "queues", "secrets", "ai_connections", "ocr_templates", "block_packages", "users")}
+          ("processes", "schedules", "triggers", "queues", "secrets", "ai_connections", "ocr_templates", "block_packages", "users",
+           "desktop_policies")}
     pid: Dict[str, int] = {}
     for p in data.get("processes", []):
         cur = db.execute(select(Process).where(Process.name == p["name"])).scalar_one_or_none()
         if cur is None:
             cur = Process(name=p["name"], description=p.get("description", ""), definition=p["definition"],
                           version=p.get("version", 1), minutes_saved=p.get("minutes_saved", 0),
-                          test_version=p.get("test_version"), prod_version=p.get("prod_version"))
+                          test_version=p.get("test_version"), prod_version=p.get("prod_version"),
+                          level=p.get("level") or "corporate", owner=p.get("owner"), stopped=p.get("stopped"))
             db.add(cur)
             db.flush()
             for v in p.get("versions", []):
@@ -230,6 +235,16 @@ def restore_backup(db: Session, archive: bytes, passphrase: str = "", overwrite_
             continue
         db.add(User(**u))
         st["users"]["created"] += 1
+    db.flush()
+    for d in data.get("desktop_policies", []):
+        known = db.execute(select(DesktopPolicy)).scalars().all()
+        if any(k.name == d["name"] or (d.get("is_default") and k.is_default) for k in known):
+            st["desktop_policies"]["skipped"] += 1
+            continue
+        db.add(DesktopPolicy(name=d["name"], is_default=bool(d.get("is_default")), users=d.get("users") or [],
+                             rules=d.get("rules") or {}, updated_by=who))
+        db.flush()
+        st["desktop_policies"]["created"] += 1
     if dry_run:
         db.rollback()
     else:

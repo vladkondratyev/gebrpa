@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
 import logging
 import os
-import re
 import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -14,13 +12,15 @@ from croniter import croniter
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from rpa_engine.runner import referenced_secrets
+
 from .models import (
     AIConnection, AuditLog, Job, JobLog, OcrTemplate, Process, QueueItem, Robot, Schedule, Secret, SessionLocal,
     WorkQueue, utcnow,
 )
 
 log = logging.getLogger("rpa.orchestrator")
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 ROBOT_ONLINE_SECONDS = 30      # робот онлайн, если heartbeat был не позже
 ROBOT_LOST_SECONDS = 120       # запуск падает, если его робот молчит дольше
@@ -44,7 +44,10 @@ def create_job(
     env: Optional[str] = "auto",
 ) -> Job:
     """env: dev | test | prod | auto (prod, если выложена, иначе последняя версия) — см. orchestrator/releases.py."""
+    from .access import require_server_process
     from .releases import env_tags, resolve
+
+    require_server_process(process)
 
     env_name, version, definition = resolve(db, process, env)
     job = Job(
@@ -164,28 +167,6 @@ def validate_cron(cron: str) -> bool:
 
 
 # ---------------------------------------------------------------- данные для робота
-_SECRET_CALL = re.compile(r"""secret\(\s*['"]([^'"]+)['"]\s*\)""")
-
-
-def referenced_secrets(definition: Dict[str, Any]) -> Set[str]:
-    """Имена секретов, на которые ссылается процесс: параметры вида «secret» и вызовы secret('…')."""
-    from rpa_engine import get_block
-
-    names: Set[str] = set(_SECRET_CALL.findall(json.dumps(definition, ensure_ascii=False)))
-    for node in definition.get("nodes") or []:
-        try:
-            bdef = get_block(node.get("type", ""))
-        except KeyError:
-            continue
-        params = node.get("params") or {}
-        for prm in bdef.params:
-            if prm.kind == "secret":
-                val = params.get(prm.name, prm.default)
-                if isinstance(val, str) and val.strip() and "{{" not in val:
-                    names.add(val.strip())
-    return names
-
-
 def ai_connections(db: Session, with_keys: bool = True) -> Dict[str, Dict[str, Any]]:
     from .security import decrypt
 
@@ -330,7 +311,7 @@ def run_queue_triggers(db: Session) -> int:
         active = db.scalar(select(func.count()).select_from(Job).where(
             Job.queue_id == q.id, Job.status.in_(("queued", "running")))) or 0
         process = db.get(Process, q.process_id)
-        if process is None:
+        if process is None or process.level == "personal":
             continue
         for _ in range(max(0, min(pending, (q.max_parallel or 1) - active))):
             create_job(db, process, {"queue": q.name}, q.robot_tags or [], None, "queue", queue_id=q.id)
@@ -378,7 +359,7 @@ def run_due_schedules(db: Session) -> int:
     created = 0
     for sch in due:
         process = db.get(Process, sch.process_id)
-        if process is None:
+        if process is None or process.level == "personal":
             continue
         create_job(db, process, sch.inputs, sch.required_tags, sch.robot_name, "schedule", sch.id)
         sch.last_run_at = now

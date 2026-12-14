@@ -1,0 +1,5 @@
+# GebRPA Desktop — личные роботы на компьютере сотрудника (docs/personal-robots.md)
+pywebview>=5.0
+keyring>=24
+pystray>=0.19; sys_platform != "darwin"
+pillow>=10

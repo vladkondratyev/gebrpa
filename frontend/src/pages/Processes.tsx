@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { api, fmtTime, Process } from "../api";
+import { api, can, fmtTime, Me, Process } from "../api";
 import { navigate } from "../App";
 import { RunDialog, usePolling } from "../components";
 import { DescribeDialog } from "./Templates";
 
-export default function Processes() {
-  const { data, error, reload } = usePolling(() => api<Process[]>("/api/processes"), 0);
+export default function Processes({ me }: { me: Me | null }) {
+  const { data: all, error, reload } = usePolling(() => api<Process[]>("/api/processes"), 0);
+  const data = all?.filter((p) => p.level !== "personal");
+  const dev = !me || can(me, "developer");
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
@@ -50,19 +52,19 @@ export default function Processes() {
     <div className="page">
       <header className="page-head">
         <h1>Процессы</h1>
-        <label className="button secondary">
+        {dev && <><label className="button secondary">
           Импорт JSON
           <input type="file" accept=".json,application/json" hidden onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
         </label>
         <a className="button secondary" href="#/templates">Из шаблона</a>
         <button className="secondary" onClick={() => setDescribe(true)}>✨ По описанию</button>
-        <button onClick={() => setCreating(true)}>Новый процесс</button>
+        <button onClick={() => setCreating(true)}>Новый процесс</button></>}
       </header>
       {error && <div className="error-box">{error}</div>}
       {data && data.length === 0 && (
         <div className="empty">
-          Процессов пока нет. Возьмите готовый из <a href="#/templates">галереи шаблонов</a>, опишите задачу словами
-          (✨ По описанию) или соберите процесс в дизайнере.
+          {!dev ? <>Общих процессов пока нет: их создают разработчики. Роботы для себя — в разделе <a href="#/my">«Мои роботы»</a>.</> : <>Процессов пока нет. Возьмите готовый из <a href="#/templates">галереи шаблонов</a>, опишите задачу словами
+          (✨ По описанию) или соберите процесс в дизайнере.</>}
         </div>
       )}
       {data && data.length > 0 && (
@@ -96,9 +98,9 @@ export default function Processes() {
                   <a className="button secondary small" href={`#/jobs?process=${p.id}`}>
                     Запуски
                   </a>
-                  <button className="danger small" onClick={() => remove(p)}>
+                  {p.can_edit && <button className="danger small" onClick={() => remove(p)}>
                     Удалить
-                  </button>
+                  </button>}
                 </td>
               </tr>
             ))}

@@ -11,7 +11,7 @@
 YandexGPT, GigaChat, Claude и локальные модели · MCP для ИИ-ассистентов · Диадок, СБИС, MAX · Citrix и десктоп с рекордером ·
 SSO, SIEM, Prometheus, Kubernetes · маркетплейс блоков · Task Mining без персональных данных и ROI · бесплатно, MIT
 
-[Сайт](https://gebrpa.ru) · [Скачать 0.13.0](https://github.com/vladkondratyev/gebrpa/releases/latest) · [Установка](#-установка) · [Скриншоты всех разделов](#-интерфейс-все-разделы) · [Шаблоны](#-шаблоны) · [Возможности](#-возможности)
+[Сайт](https://gebrpa.ru) · [Скачать 0.14.0](https://github.com/vladkondratyev/gebrpa/releases/latest) · [Установка](#-установка) · [Скриншоты всех разделов](#-интерфейс-все-разделы) · [Шаблоны](#-шаблоны) · [Возможности](#-возможности)
 
 ![Python](https://img.shields.io/badge/Python-3.9+-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
@@ -68,6 +68,7 @@ SSO, SIEM, Prometheus, Kubernetes · маркетплейс блоков · Task
 | 🔎 **OCR и документы** | Tesseract локально, Yandex Vision OCR или мультимодальная модель; классификация типа документа; извлечение полей по шаблону; ветка «нужна проверка» → очередь ручной верификации; PDF, Word-шаблоны |
 | 🧠 **ИИ** | Спросить модель, извлечь поля, классифицировать обращение, пересказать — на Claude, YandexGPT, GigaChat или локальной модели. Подключения и ключи — в интерфейсе |
 | 🇷🇺 **Экосистема Яндекса** | Object Storage (S3, своя реализация SigV4), Яндекс Диск, Vision OCR (включая модели паспорта и ВУ), YandexGPT, SpeechKit, Переводчик, Трекер, Мессенджер |
+| 🧑‍💻 **Личные роботы** | Сотрудник собирает робота для себя и запускает его на своём компьютере в GebRPA Desktop, а компания видит реестр и задаёт правила: сайты, программы, папки, согласование рискованных роботов — [docs/personal-robots.md](docs/personal-robots.md) |
 | 🎯 **Указать на экране** | Выбор кнопки или поля мышью вместо ручного селектора: варианты с оценкой надёжности, проверка на живом экране, веб-страницы (и iframe), окна Windows, Citrix и RDP; GebRPA Picker для Windows без установки Python — [docs/element-picker.md](docs/element-picker.md) |
 | 🖥 **Desktop** | Селекторы окон `app=Калькулятор; role=button; name=Равно` для Windows UIA и macOS Accessibility, инспектор элементов, горячие клавиши |
 | 🛰 **Citrix / RDP / VDI** | Поиск образца на экране (OpenCV), клик по тексту через OCR со смещением «в поле справа от подписи», ожидание появления/исчезновения, ввод кириллицы через буфер |
@@ -97,7 +98,18 @@ SSO, SIEM, Prometheus, Kubernetes · маркетплейс блоков · Task
 </tr>
 </table>
 
-## 🆕 Что нового в 0.13 — переменные без кода и понятный запуск
+## 🆕 Что нового в 0.14 — личные роботы сотрудников
+
+<img src="docs/img/personal-registry.webp" alt="Реестр роботов сотрудников: владелец, риск, состояние, запуски">
+
+- **GebRPA Desktop** — приложение для компьютера сотрудника: свои роботы, запуск кнопкой и по расписанию, пароли в хранилище системы.
+- **Правила компании** — разрешённые сайты, программы и папки, критичные системы, лимиты. Робот проверяется перед публикацией и во время работы.
+- **Светофор риска** — безопасные роботы публикуются сразу, рискованные согласует другой сотрудник, код и запись в учётные системы закрыты.
+- **Реестр** — остановить, передать другому владельцу или перевести удачного робота в общие процессы.
+
+Подробно, вместе с ограничениями — [docs/personal-robots.md](docs/personal-robots.md).
+
+## Что нового в 0.13 — переменные без кода и понятный запуск
 
 <img src="docs/img/variables.webp" alt="Список переменных у поля «Тема» в блоке «Отправить письмо»">
 
@@ -410,7 +422,7 @@ docker compose up -d
 Архив с собранным интерфейсом — в [Releases](https://github.com/vladkondratyev/gebrpa/releases/latest), Node.js не нужен.
 
 ```bash
-unzip gebrpa-0.13.0.zip && cd gebrpa-0.13.0
+unzip gebrpa-0.14.0.zip && cd gebrpa-0.14.0
 python3 -m venv .venv && source .venv/bin/activate        # Windows: py -m venv .venv; .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 pip install -r requirements-extra.txt                      # OCR, Citrix, PDF/Word, Claude, LDAP — по желанию

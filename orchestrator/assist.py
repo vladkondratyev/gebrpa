@@ -24,6 +24,7 @@ from rpa_engine import llm
 from rpa_engine.registry import catalog
 from rpa_engine.runner import validate
 
+from .access import can_edit, job_view, process_edit
 from .models import Job, JobLog, Process, ProcessVersion, get_session
 from .privacy import mask_obj, mask_pii
 from .security import DEVELOP, OPERATE, Principal, audit
@@ -183,7 +184,8 @@ def explain_job(db: Session, job: Job, use_ai: bool = True) -> Dict[str, Any]:
 
 
 @router.post("/api/jobs/{jid}/explain")
-def explain(jid: int, ai: bool = True, db: Session = Depends(get_session), who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
+def explain(jid: int, ai: bool = True, db: Session = Depends(get_session), who: Principal = Depends(OPERATE),
+            _job: Job = Depends(job_view)) -> Dict[str, Any]:
     job = db.get(Job, jid)
     if job is None:
         raise HTTPException(404, "Запуск не найден")
@@ -215,6 +217,8 @@ def apply_fix(jid: int, body: ApplyFixIn, db: Session = Depends(get_session), wh
     p = db.get(Process, job.process_id)
     if p is None:
         raise HTTPException(404, "Процесс удалён")
+    if not can_edit(p, who):
+        raise HTTPException(403, "Личного робота меняет его владелец")
     definition = copy.deepcopy(p.definition)
     node = _node(definition, job.failed_node)
     if node is None:
@@ -262,12 +266,10 @@ def diff_summary(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, List[str
 
 
 @router.post("/api/processes/{pid}/assist")
-def assist(pid: int, body: AssistIn, db: Session = Depends(get_session), who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
+def assist(pid: int, body: AssistIn, db: Session = Depends(get_session), p: Process = Depends(process_edit),
+           who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
     from .api_extra import DESCRIBE_SYSTEM, _catalog_brief, _conn, auto_layout, describe_lint
 
-    p = db.get(Process, pid)
-    if p is None:
-        raise HTTPException(404, "Процесс не найден")
     conn = _conn(db, body.connection)
     last_fail = db.execute(select(Job).where(Job.process_id == pid, Job.status == "failed").order_by(Job.id.desc())).scalars().first()
     images: Dict[str, str] = {}
@@ -278,6 +280,10 @@ def assist(pid: int, body: AssistIn, db: Session = Depends(get_session), who: Pr
               + "\n\nКаталог блоков (тип — название (параметры, * обязательный) → выходы):\n" + _catalog_brief())
     history = "".join(f"{'Пользователь' if h.get('role') == 'user' else 'Помощник'}: {h.get('text', '')[:1500]}\n"
                       for h in body.history[-8:])
+    if p.level == "personal":
+        from .desktop import ai_hint
+
+        system += ai_hint(db, who)
     prompt = f"{history}Контекст:\n{json.dumps(context, ensure_ascii=False)}\n\nПросьба: {body.message}"
     try:
         data = llm.extract_json(llm.chat(conn, prompt, system=system, max_tokens=16000))

@@ -20,6 +20,7 @@ from rpa_engine.debug import Debugger, safe
 from rpa_engine.testing import run_tests
 
 from . import services, triggers
+from .access import require_server_process
 from .models import HumanTask, Job, Process, ProcessVersion, SelectorFix, SessionLocal, TaskFile, Trigger, get_session, utcnow
 from .security import DEVELOP, OPERATE, ROBOT, VIEW, Principal, audit
 
@@ -493,7 +494,7 @@ def trigger_out(t: Trigger, db: Session) -> Dict[str, Any]:
 def _apply_trigger(t: Trigger, body: TriggerIn, db: Session) -> None:
     if body.kind not in triggers.KINDS:
         raise HTTPException(422, f"Вид триггера: {', '.join(triggers.KINDS)}")
-    get_or_404(db, Process, body.process_id)
+    require_server_process(get_or_404(db, Process, body.process_id))
     problem = triggers.check_config(body.kind, body.config)
     if problem:
         raise HTTPException(422, problem)

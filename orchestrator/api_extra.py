@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from rpa_engine import catalog, llm, ocr, validate
 
 from . import services
+from .access import new_process_fields, process_edit, process_view, require_server_process
 from .models import (
     AIConnection, ApiToken, AuditLog, Job, OcrTemplate, Process, ProcessVersion, QueueItem, Robot, Secret, User,
     WorkQueue, get_session, utcnow,
@@ -295,7 +296,8 @@ def list_queues(db: Session = Depends(get_session)) -> List[Dict[str, Any]]:
     return [queue_out(q, db) for q in db.execute(select(WorkQueue).order_by(WorkQueue.name)).scalars()]
 
 
-def _apply_queue(q: WorkQueue, body: QueueIn) -> None:
+def _apply_queue(q: WorkQueue, body: QueueIn, db: Session) -> None:
+    require_server_process(db.get(Process, body.process_id) if body.process_id else None)
     q.name, q.description, q.max_retries = body.name, body.description, max(0, body.max_retries)
     q.sla_minutes, q.process_id = max(0, body.sla_minutes), body.process_id
     q.max_parallel, q.robot_tags = max(1, body.max_parallel), sorted(set(body.robot_tags))
@@ -306,7 +308,7 @@ def create_queue(body: QueueIn, db: Session = Depends(get_session), who: Princip
     if db.execute(select(WorkQueue).where(WorkQueue.name == body.name)).scalar_one_or_none():
         raise HTTPException(409, "Очередь с таким именем уже есть")
     q = WorkQueue()
-    _apply_queue(q, body)
+    _apply_queue(q, body, db)
     db.add(q)
     db.commit()
     audit(db, who, "queue.create", "queue", q.id, {"name": q.name})
@@ -317,7 +319,7 @@ def create_queue(body: QueueIn, db: Session = Depends(get_session), who: Princip
 def update_queue(qid: int, body: QueueIn, db: Session = Depends(get_session),
                  who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
     q = get_or_404(db, WorkQueue, qid)
-    _apply_queue(q, body)
+    _apply_queue(q, body, db)
     db.commit()
     audit(db, who, "queue.update", "queue", q.id)
     return queue_out(q, db)
@@ -694,15 +696,17 @@ def get_template(group: str, name: str) -> Dict[str, Any]:
 
 class UseTemplateIn(BaseModel):
     name: Optional[str] = None
+    personal: Optional[bool] = None
 
 
 @router.post("/api/templates/{group}/{name}/use", status_code=201)
 def use_template(group: str, name: str, body: UseTemplateIn, db: Session = Depends(get_session),
-                 who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
+                 who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
+    fields = new_process_fields(db, who, body.personal)
     t = get_template(group, name)
     pname = _free_name(db, body.name or t["name"])
     p = Process(name=pname, description=t.get("description", ""), definition=t["definition"],
-                minutes_saved=int(t.get("minutes_saved") or 0))
+                minutes_saved=int(t.get("minutes_saved") or 0), **fields)
     db.add(p)
     db.commit()
     db.add(ProcessVersion(process_id=p.id, version=1, definition=p.definition, author=who.username))
@@ -722,6 +726,7 @@ class DescribeIn(BaseModel):
     prompt: str = Field(min_length=5)
     connection: Optional[str] = None
     create: bool = True
+    personal: Optional[bool] = None
 
 
 DESCRIBE_SYSTEM = """Ты — архитектор RPA-процессов платформы GebRPA. По описанию задачи на русском языке
@@ -877,19 +882,25 @@ def generate_process(conn: Dict[str, Any], prompt: str) -> Dict[str, Any]:
         e.setdefault("id", f"e{i}")
         e.setdefault("sourceHandle", "out")
     auto_layout(definition)
-    return {"name": data.get("name") or "Новый процесс", "description": data.get("description") or prompt[:300],
+    return {"name": data.get("name") or "Новый процесс", "description": data.get("description") or prompt.split("\n\nЭто личный робот")[0][:300],
             "minutes_saved": int(data.get("minutes_saved") or 0), "definition": definition, "errors": errors}
 
 
 @router.post("/api/describe")
-def describe_process(body: DescribeIn, db: Session = Depends(get_session), who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
+def describe_process(body: DescribeIn, db: Session = Depends(get_session), who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
+    fields = new_process_fields(db, who, body.personal)
     try:
-        res = generate_process(_conn(db, body.connection), body.prompt)
+        prompt = body.prompt
+        if fields["level"] == "personal":
+            from .desktop import ai_hint
+
+            prompt += ai_hint(db, who)
+        res = generate_process(_conn(db, body.connection), prompt)
     except llm.LLMError as exc:
         raise HTTPException(502, str(exc)) from None
     if body.create:
         p = Process(name=_free_name(db, res["name"]), description=res["description"], definition=res["definition"],
-                    minutes_saved=res["minutes_saved"])
+                    minutes_saved=res["minutes_saved"], **fields)
         db.add(p)
         db.commit()
         db.add(ProcessVersion(process_id=p.id, version=1, definition=p.definition, author=who.username))
@@ -917,7 +928,10 @@ def analytics(days: int = Query(30, ge=1, le=366), db: Session = Depends(get_ses
         d = j.created_at.date().isoformat()
         if j.status in ("success", "failed", "cancelled") and d in daily:
             daily[d][j.status] += 1
-        pp = per_proc.setdefault(j.process_name, {"name": j.process_name, "process_id": j.process_id, "runs": 0,
+        # роботы сотрудников — одной строкой: кто и чем занят, в общей аналитике не показываем
+        personal = j.source == "desktop"
+        pname = "Роботы сотрудников" if personal else j.process_name
+        pp = per_proc.setdefault(pname, {"name": pname, "process_id": None if personal else j.process_id, "runs": 0,
                                                   "success": 0, "failed": 0, "seconds": 0.0, "minutes_saved": 0})
         pp["runs"] += 1
         if j.status in ("success", "failed"):
@@ -961,7 +975,7 @@ def analytics(days: int = Query(30, ge=1, le=366), db: Session = Depends(get_ses
 
 
 # ================================================================ версии, импорт и экспорт
-@router.get("/api/processes/{pid}/versions", dependencies=[Depends(VIEW)])
+@router.get("/api/processes/{pid}/versions", dependencies=[Depends(process_view)])
 def versions(pid: int, db: Session = Depends(get_session)) -> List[Dict[str, Any]]:
     rows = db.execute(select(ProcessVersion).where(ProcessVersion.process_id == pid)
                       .order_by(ProcessVersion.version.desc())).scalars()
@@ -970,9 +984,8 @@ def versions(pid: int, db: Session = Depends(get_session)) -> List[Dict[str, Any
 
 
 @router.post("/api/processes/{pid}/versions/{version}/restore")
-def restore_version(pid: int, version: int, db: Session = Depends(get_session),
-                    who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
-    p = get_or_404(db, Process, pid)
+def restore_version(pid: int, version: int, db: Session = Depends(get_session), p: Process = Depends(process_edit),
+                    who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
     v = db.execute(select(ProcessVersion).where(ProcessVersion.process_id == pid,
                                                 ProcessVersion.version == version)).scalar_one_or_none()
     if v is None:
@@ -985,9 +998,8 @@ def restore_version(pid: int, version: int, db: Session = Depends(get_session),
     return {"id": p.id, "version": p.version}
 
 
-@router.get("/api/processes/{pid}/export", dependencies=[Depends(VIEW)])
-def export_process(pid: int, db: Session = Depends(get_session)) -> Response:
-    p = get_or_404(db, Process, pid)
+@router.get("/api/processes/{pid}/export")
+def export_process(p: Process = Depends(process_view)) -> Response:
     data = {"format": "gebrpa/process@1", "name": p.name, "description": p.description,
             "minutes_saved": p.minutes_saved or 0, "version": p.version, "definition": p.definition}
     from urllib.parse import quote
@@ -1003,14 +1015,16 @@ class ImportIn(BaseModel):
     description: str = ""
     minutes_saved: int = 0
     definition: Dict[str, Any]
+    personal: Optional[bool] = None
 
 
 @router.post("/api/processes/import", status_code=201)
 def import_process(body: ImportIn, db: Session = Depends(get_session),
-                   who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
+                   who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
+    fields = new_process_fields(db, who, body.personal)
     errors = validate(body.definition)
     p = Process(name=_free_name(db, body.name), description=body.description, definition=body.definition,
-                minutes_saved=body.minutes_saved)
+                minutes_saved=body.minutes_saved, **fields)
     db.add(p)
     db.commit()
     db.add(ProcessVersion(process_id=p.id, version=1, definition=p.definition, author=who.username))

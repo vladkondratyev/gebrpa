@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'unsafe-eval'; img-src 'self' data:">
+<!-- unsafe-eval нужен pywebview: он доставляет ответы Python в страницу через eval -->
+<title>GebRPA — мои роботы</title>
+<style>
+:root { --bg:#f6f7f9; --surface:#fff; --border:#e2e5ea; --text:#1c2330; --muted:#5f6775; --accent:#4f46e5; --ok:#15803d; --ok-bg:#dcfce7;
+  --bad:#b91c1c; --bad-bg:#fef2f2; --warn:#92400e; --warn-bg:#fef3c7; --run:#1d4ed8; --run-bg:#dbeafe; color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); }
+header { display:flex; align-items:center; gap:10px; padding:14px 20px; background:#111827; color:#e2e8f0; }
+header b { font-size:15px; color:#fff; } header .sp { flex:1; }
+header button { background:#1f2937; border-color:#374151; color:#e2e8f0; }
+main { padding:16px 20px 40px; max-width:980px; margin:0 auto; }
+button { font:inherit; padding:6px 13px; border-radius:7px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+button.sec { background:var(--surface); color:var(--text); border-color:var(--border); }
+button.link { border:0; background:none; color:var(--accent); padding:4px 2px; }
+button:disabled { opacity:.5; cursor:default; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid #818cf8; outline-offset:1px; }
+.card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px; margin-bottom:10px; }
+.row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; } .grow { flex:1; min-width:200px; }
+.name { font-weight:650; font-size:15px; } .muted { color:var(--muted); } .small { font-size:12.5px; }
+.badge { font-size:12px; font-weight:600; padding:2px 9px; border-radius:999px; white-space:nowrap; background:#eceef2; }
+.success { background:var(--ok-bg); color:var(--ok); } .failed,.blocked,.stopped { background:var(--bad-bg); color:var(--bad); }
+.running { background:var(--run-bg); color:var(--run); } .pending { background:var(--warn-bg); color:var(--warn); }
+.note { padding:9px 12px; border-radius:8px; margin-bottom:10px; background:var(--warn-bg); color:var(--warn); } .note.bad { background:var(--bad-bg); color:var(--bad); }
+label { display:block; margin:10px 0; } label span { display:block; font-size:12.5px; font-weight:600; margin-bottom:3px; }
+input, select { font:inherit; width:100%; padding:7px 9px; border:1px solid var(--border); border-radius:7px; background:#fff; color:var(--text); }
+.connect { max-width:460px; margin:50px auto; } h2 { font-size:17px; margin:18px 0 8px; } h1 { font-size:20px; margin:0 0 6px; }
+dialog { border:0; border-radius:12px; padding:18px 20px; width:min(620px,92vw); box-shadow:0 20px 60px #0005; } dialog::backdrop { background:#0f172a80; }
+pre { background:#0f172a; color:#e2e8f0; padding:12px; border-radius:8px; max-height:52vh; overflow:auto; white-space:pre-wrap; word-break:break-word; font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace; }
+table { width:100%; border-collapse:collapse; } td { padding:6px 6px; border-top:1px solid var(--border); }
+</style>
+</head>
+<body>
+<header><b>GebRPA</b><span>Мои роботы</span><span class="sp"></span><span id="who" class="small"></span>
+  <button id="sync" hidden>Обновить</button><button id="design" hidden>Собрать робота</button></header>
+<main id="main"><p class="muted">Загрузка…</p></main>
+<dialog id="dlg"></dialog>
+<script>
+"use strict";
+// Имена роботов, переменных и ошибки приходят извне — в страницу они попадают только как текст (textContent), не как HTML.
+const $ = (id) => document.getElementById(id);
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e[k] = v;
+  }
+  e.append(...kids.filter((k) => k !== null && k !== undefined && k !== false));
+  return e;
+}
+const api = () => window.pywebview.api;
+let state = null, shown = "", notice = "";
+async function call(method, ...args) {
+  const r = await api()[method](...args);
+  if (!r.ok) throw new Error(r.error);
+  return r.result;
+}
+async function act(method, ...args) {
+  try { notice = ""; await call(method, ...args); } catch (e) { notice = e.message; }
+  await refresh(true);
+  return !notice;
+}
+const STATUS = { success: "Готово", failed: "Ошибка", cancelled: "Остановлен" };
+const STATE = { draft: "Не опубликован", pending: "Ждёт согласования", blocked: "Не разрешён", stopped: "Остановлен" };
+const when = (t) => t ? new Date(t * 1000).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : "";
+
+async function refresh(force) {
+  try { state = await call("state"); } catch (e) { state = null; notice = e.message; }
+  const key = JSON.stringify([state, notice]);
+  if (!force && key === shown) return;   // не перерисовываем зря: не сбиваем фокус
+  shown = key;
+  draw();
+}
+function draw() {
+  const m = $("main");
+  $("sync").hidden = $("design").hidden = !state || !state.connected;
+  $("who").textContent = state && state.connected ? `${state.user} · ${state.online === false ? "нет связи" : state.online ? "на связи" : "подключение…"}` : "";
+  if (!state) { m.replaceChildren(el("div", { class: "note bad" }, notice)); return; }
+  if (!state.connected) { if (!$("server")) m.replaceChildren(connectForm()); $("cerr").textContent = notice; $("cerr").hidden = !notice; return; }
+  const out = [];
+  if (notice) out.push(el("div", { class: "note bad", role: "alert" }, notice));
+  else if (state.error) out.push(el("div", { class: "note" }, state.error));
+  if (state.running) out.push(el("div", { class: "card row" }, el("span", { class: "badge running" }, "Работает"),
+    el("div", { class: "grow" }, el("div", { class: "name" }, state.running.name), el("div", { class: "muted small" }, state.running.last || "запускается…")),
+    el("button", { class: "sec", onclick: () => act("stop") }, "Остановить")));
+  if (!state.robots.length) out.push(el("div", { class: "card" }, el("div", { class: "name" }, "Роботов пока нет"),
+    el("p", { class: "muted" }, "Нажмите «Собрать робота»: откроется дизайнер. Опубликованный робот появится здесь.")));
+  for (const r of state.robots) out.push(robotCard(r));
+  if (state.history.length) {
+    out.push(el("h2", {}, "Последние запуски"), el("div", { class: "card" }, el("table", {}, ...state.history.slice(0, 12).map((h) => el("tr", {},
+      el("td", { class: "small muted" }, when(h.started_at)), el("td", {}, h.name),
+      el("td", {}, el("span", { class: "badge " + h.status }, STATUS[h.status])),
+      el("td", {}, el("button", { class: "link", onclick: () => showLog(h) }, "Журнал")))))));
+  }
+  out.push(el("label", { class: "row small" }, el("input", { type: "checkbox", style: "width:auto", checked: state.autostart, onchange: (e) => act("autostart", e.target.checked) }),
+    "Запускать GebRPA Desktop при входе в систему — нужно для расписаний"));
+  out.push(el("p", { class: "muted small" }, `На сервер уходят факт запуска, итог и текст ошибки без номеров и фамилий. Журналы, снимки и пароли остаются на этом компьютере.${state.unsent ? ` Ждут отправки: ${state.unsent}.` : ""} `,
+    el("button", { class: "link small", onclick: () => confirm("Отключить компьютер от сервера? Роботы перестанут запускаться.") && act("disconnect") }, "Отключить компьютер")));
+  m.replaceChildren(...out);
+}
+function robotCard(r) {
+  const missing = (r.secrets || []).filter((s) => !s.set).length;
+  return el("div", { class: "card" }, el("div", { class: "row" },
+    el("div", { class: "grow" },
+      el("div", { class: "row" }, el("span", { class: "name" }, r.name),
+        !r.ready && el("span", { class: "badge " + r.state }, STATE[r.state] || r.state),
+        r.last && el("span", { class: "badge " + r.last.status, title: when(r.last.started_at) }, STATUS[r.last.status])),
+      r.description && el("div", { class: "muted small" }, r.description),
+      r.problem && !["draft", "pending"].includes(r.state) && el("div", { class: "small", style: "color:var(--warn)" }, r.problem),
+      r.ready && r.version > r.active_version && el("div", { class: "muted small" }, `В дизайнере есть неопубликованные изменения (здесь версия ${r.active_version})`),
+      r.schedule && el("div", { class: "muted small" }, "⏰ " + describe(r.schedule))),
+    r.ready && r.secrets.length > 0 && el("button", { class: missing ? "" : "sec", onclick: () => secretsDialog(r) }, missing ? `Задать пароли (${missing})` : "Пароли"),
+    r.ready && el("button", { class: "sec", onclick: () => scheduleDialog(r) }, "Расписание"),
+    el("button", { class: "sec", onclick: () => act("designer", r.id) }, "Изменить"),
+    r.ready && el("button", { disabled: !!state.running || missing > 0, onclick: () => r.variables.length ? runDialog(r) : act("run", r.id, {}) }, "Запустить")));
+}
+function connectForm() {
+  const server = el("input", { id: "server", placeholder: "https://rpa.company.ru", autocomplete: "off" });
+  const code = el("input", { id: "code", placeholder: "ABCD-2345", autocomplete: "off" });
+  const warn = el("p", { class: "small", style: "color:var(--warn)", hidden: true }, "Адрес без шифрования (http). Так можно только внутри доверенной сети.");
+  server.addEventListener("input", () => { warn.hidden = !/^http:\/\/(?!localhost|127\.)/i.test(server.value.trim()); });
+  const go = el("button", { type: "submit" }, "Подключить");
+  return el("form", { class: "card connect", onsubmit: async (e) => { e.preventDefault(); go.disabled = true; await act("connect", server.value, code.value); go.disabled = false; } },
+    el("h1", {}, "Подключите компьютер"),
+    el("p", { class: "muted" }, "Откройте GebRPA в браузере → «Мои роботы» → «Подключить компьютер» и перенесите сюда код."),
+    el("label", {}, el("span", {}, "Адрес сервера"), server), warn, el("label", {}, el("span", {}, "Код"), code),
+    el("div", { id: "cerr", class: "note bad", role: "alert", hidden: true }), go);
+}
+function dialog(title, ...body) {
+  const d = $("dlg");
+  d.replaceChildren(el("h1", {}, title), ...body);
+  d.showModal();
+  return () => d.close();
+}
+const buttons = (label, close) => el("div", { class: "row", style: "justify-content:flex-end;margin-top:14px" },
+  el("button", { type: "button", class: "sec", onclick: () => $("dlg").close() }, "Отмена"), el("button", { type: "submit" }, label));
+const text = (v) => v === null || v === undefined ? "" : typeof v === "string" ? v : JSON.stringify(v);
+function runDialog(r) {
+  const inputs = r.variables.map((v) => [v, el("input", { value: text(v.value) })]);
+  const close = dialog(`Запустить «${r.name}»`, el("form", { onsubmit: (e) => {
+    e.preventDefault(); close();
+    act("run", r.id, Object.fromEntries(inputs.map(([v, i]) => {
+      if (i.value === text(v.value) || typeof v.value === "string" || v.value === null) return [v.name, i.value === text(v.value) ? v.value : i.value];
+      try { return [v.name, JSON.parse(i.value)]; } catch { return [v.name, i.value]; }
+    })));
+  } }, ...inputs.map(([v, i]) => el("label", {}, el("span", {}, v.name), i)), el("p", { class: "muted small" }, "С этими же значениями робот пойдёт по расписанию."), buttons("Запустить")));
+}
+function secretsDialog(r) {
+  const inputs = r.secrets.map((s) => [s, el("input", { type: "password", autocomplete: "new-password", placeholder: s.set ? "задан — оставьте пустым, чтобы не менять" : "" })]);
+  const close = dialog("Пароли робота", el("p", { class: "muted small" }, "Сохраняются в хранилище паролей этого компьютера и на сервер не отправляются."),
+    el("form", { onsubmit: async (e) => { e.preventDefault(); close(); for (const [s, i] of inputs) if (i.value && !(await act("secret", s.name, i.value))) return; } },
+      ...inputs.map(([s, i]) => el("label", {}, el("span", {}, s.name), i)), buttons("Сохранить")));
+}
+const DAYS = { "*": "каждый день", "1-5": "по будням", "1": "по понедельникам", "2": "по вторникам", "3": "по средам", "4": "по четвергам", "5": "по пятницам" };
+function parse(cron) { const m = /^(\d+) (\d+) \* \* (\S+)$/.exec(cron || ""); return m && DAYS[m[3]] ? { time: m[2].padStart(2, "0") + ":" + m[1].padStart(2, "0"), days: m[3] } : null; }
+function describe(cron) { const p = parse(cron); return p ? `${DAYS[p.days]} в ${p.time}` : cron; }
+function scheduleDialog(r) {
+  const p = parse(r.schedule), days = el("select", {}, el("option", { value: "" }, "не запускать"), ...Object.entries(DAYS).sort((a, b) => (a[0] === "*" ? -1 : b[0] === "*" ? 1 : b[0].length - a[0].length || a[0] - b[0])).map(([v, t]) => el("option", { value: v }, t)), el("option", { value: "cron" }, "своё расписание (cron)"));
+  days.value = p ? p.days : r.schedule ? "cron" : "";
+  const time = el("input", { type: "time", value: p ? p.time : "09:00" }), cron = el("input", { value: r.schedule || "0 9 * * 1-5" });
+  const lt = el("label", {}, el("span", {}, "Время"), time), lc = el("label", {}, el("span", {}, "Минуты, часы, день, месяц, день недели"), cron);
+  const show = () => { lt.hidden = !days.value || days.value === "cron"; lc.hidden = days.value !== "cron"; };
+  days.addEventListener("change", show); show();
+  const close = dialog("Расписание", el("form", { onsubmit: (e) => { e.preventDefault(); close(); const [h, mi] = time.value.split(":");
+    act("schedule", r.id, days.value === "cron" ? cron.value : days.value ? `${+mi} ${+h} * * ${days.value}` : ""); } },
+    el("label", {}, el("span", {}, "Когда"), days), lt, lc,
+    el("p", { class: "muted small" }, "Компьютер должен быть включён, а GebRPA Desktop — запущен. Пропущенный запуск не повторяется."), buttons("Сохранить")));
+}
+async function showLog(h) {
+  let t; try { t = await call("log", h.uid); } catch (e) { t = e.message; }
+  dialog(h.name, el("p", { class: "muted small" }, `${when(h.started_at)} · ${STATUS[h.status]}`), h.error && el("div", { class: "note bad" }, h.error),
+    el("pre", {}, t || "Журнал этого запуска уже удалён"), el("div", { class: "row", style: "justify-content:flex-end;margin-top:12px" }, el("button", { onclick: () => $("dlg").close() }, "Закрыть")));
+}
+$("sync").onclick = () => act("sync");
+$("design").onclick = () => act("designer", 0);
+window.addEventListener("pywebviewready", () => { refresh(true); setInterval(() => refresh(false), 1500); });
+</script>
+</body>
+</html>

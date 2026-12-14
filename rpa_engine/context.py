@@ -82,6 +82,8 @@ class Context:
         self.sandbox: Dict[str, Any] = {}
         # Настройки процесса (definition["settings"]): self_healing и т.п.
         self.settings: Dict[str, Any] = {}
+        # Политика личного робота (rpa_engine.policy.Guard); None — обычный робот без ограничений.
+        self.policy: Any = None
         # Исправления селекторов, найденные самовосстановлением: [{node, old, new, reason}]
         self.selector_fixes: List[Dict[str, Any]] = []
 
@@ -193,6 +195,8 @@ class Context:
             expression = whole.group(1).strip()
         if not expression:
             return None
+        if self.policy is not None:
+            return self.policy.evaluate(expression, self.vars, self.secret)
         # Переменные кладём в globals, а не в locals: иначе списковые включения и генераторы
         # ({{ [r for r in rows if r['Сумма'] > порог] }}) не видят переменные процесса.
         g = _expr_globals()
@@ -216,6 +220,8 @@ class Context:
     def exec(self, code: str) -> None:
         """Выполняет Python-вставку. Переменные процесса доступны как обычные
         имена; новые и изменённые имена записываются обратно в переменные."""
+        if self.policy is not None:
+            self.policy.allow_code()
         helpers = _expr_globals()
         helpers.update({"log": self.log, "ctx": self, "vars": self.vars, "secret": self.secret})
         namespace: Dict[str, Any] = dict(helpers)

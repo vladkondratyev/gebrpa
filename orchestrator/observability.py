@@ -156,7 +156,8 @@ def metrics(db: Session = Depends(get_session)) -> Response:
 
 # ================================================================ SIEM
 _SEVERITY = {"auth.failed": 7, "secret.deliver": 5, "secret.write": 6, "secret.delete": 7, "user.delete": 7,
-             "user.create": 5, "user.update": 6, "token.create": 5, "process.delete": 6}
+             "user.create": 5, "user.update": 6, "token.create": 5, "process.delete": 6,
+             "desktop.policy_violation": 6, "desktop.policy_update": 6, "desktop.policy_delete": 7, "desktop.stop": 5}
 _CEF_ESC = str.maketrans({"\\": "\\\\", "=": "\\=", "\n": "\\n", "\r": "\\r"})
 
 

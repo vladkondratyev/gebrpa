@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { api } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import { api, can, Me } from "../api";
 import { navigate } from "../App";
 import { usePolling } from "../components";
 
@@ -15,7 +15,13 @@ type Template = {
   valid: boolean;
 };
 
-export default function Templates() {
+export default function Templates({ me, personal = false }: { me: Me | null; personal?: boolean }) {
+  // Оператор создаёт только личных роботов; разработчик приходит сюда за личным из «Моих роботов»
+  const mine = personal || (!!me && !can(me, "developer"));
+  const [fit, setFit] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (mine) api<{ templates: string[] }>("/api/desktop/palette").then((r) => setFit(r.templates)).catch(() => setFit([]));
+  }, [mine]);
   const { data, error } = usePolling(() => api<Template[]>("/api/templates"), 0);
   const [cat, setCat] = useState("Все");
   const [q, setQ] = useState("");
@@ -24,6 +30,7 @@ export default function Templates() {
   const cats = useMemo(() => ["Все", ...Array.from(new Set((data || []).map((t) => t.category)))], [data]);
   const shown = (data || []).filter(
     (t) =>
+      (!mine || (fit || []).includes(t.id)) &&
       (cat === "Все" || t.category === cat) &&
       (!q || `${t.name} ${t.description} ${t.tags.join(" ")}`.toLowerCase().includes(q.toLowerCase())),
   );
@@ -31,7 +38,7 @@ export default function Templates() {
   const use = async (t: Template) => {
     setBusy(t.id);
     try {
-      const p = await api<{ id: number }>(`/api/templates/${t.id}/use`, { method: "POST", json: {} });
+      const p = await api<{ id: number }>(`/api/templates/${t.id}/use`, { method: "POST", json: mine ? { personal: true } : {} });
       navigate(`/designer/${p.id}`);
     } catch (e) {
       alert((e as Error).message);
@@ -47,15 +54,16 @@ export default function Templates() {
         <input className="search" placeholder="Поиск: выписка, ФНС, OCR, Citrix…" value={q} onChange={(e) => setQ(e.target.value)} />
         <button onClick={() => setDescribe(true)}>✨ Процесс по описанию</button>
       </header>
+      {mine && <div className="info-box">Показаны шаблоны, которые подходят личному роботу: без кода, ключей компании и записи в учётные системы.{fit && fit.length === 0 ? " Подходящих по вашим правилам нет." : ""}</div>}
       <p className="muted lead">
         Готовые процессы для типовых задач банка и бэк-офиса. Создайте процесс из шаблона и подставьте свои адреса, пути,
         селекторы и имена секретов — граф и логика уже собраны.
       </p>
       <div className="chips">
-        {cats.map((c) => (
+        {cats.filter((c) => !mine || c === "Все" || (data || []).some((t) => t.category === c && (fit || []).includes(t.id))).map((c) => (
           <button key={c} className={`chip ${c === cat ? "on" : ""}`} onClick={() => setCat(c)}>
             {c}
-            {c !== "Все" && <span className="chip-n">{(data || []).filter((t) => t.category === c).length}</span>}
+            {c !== "Все" && <span className="chip-n">{(data || []).filter((t) => t.category === c && (!mine || (fit || []).includes(t.id))).length}</span>}
           </button>
         ))}
       </div>
@@ -86,7 +94,7 @@ export default function Templates() {
           </article>
         ))}
       </div>
-      {describe && <DescribeDialog onClose={() => setDescribe(false)} />}
+      {describe && <DescribeDialog personal={mine} onClose={() => setDescribe(false)} />}
     </div>
   );
 }
@@ -97,7 +105,7 @@ const EXAMPLES = [
   "Для каждого ИНН из Excel проверь контрольную сумму, запроси ЕГРЮЛ и отметь ликвидированные компании",
 ];
 
-export function DescribeDialog({ onClose }: { onClose: () => void }) {
+export function DescribeDialog({ onClose, personal = false }: { onClose: () => void; personal?: boolean }) {
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -107,7 +115,7 @@ export function DescribeDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ id: number; errors: string[] }>("/api/describe", { method: "POST", json: { prompt } });
+      const r = await api<{ id: number; errors: string[] }>("/api/describe", { method: "POST", json: { prompt, ...(personal ? { personal: true } : {}) } });
       navigate(`/designer/${r.id}`);
     } catch (err) {
       setError((err as Error).message);

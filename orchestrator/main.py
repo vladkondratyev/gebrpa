@@ -24,6 +24,9 @@ from sqlalchemy.orm import Session
 from rpa_engine import catalog, validate
 
 from . import services
+from .access import (
+    can_edit, job_view, new_process_fields, process_edit, process_view, require_server_process, visible_jobs, visible_processes,
+)
 from .models import (
     EMPTY_PROCESS, Artifact, Job, JobLog, Process, ProcessVersion, Robot, Schedule, get_session, init_db, utcnow,
 )
@@ -62,6 +65,7 @@ class ProcessIn(BaseModel):
     description: str = ""
     definition: Optional[Dict[str, Any]] = None
     minutes_saved: Optional[int] = None
+    personal: Optional[bool] = None  # при создании: личный робот; пусто — по роли (оператор создаёт личных)
 
 
 class RunIn(BaseModel):
@@ -119,10 +123,13 @@ class FinishIn(BaseModel):
 
 
 # ---------------------------------------------------------------- сериализация
-def process_out(p: Process, full: bool = True) -> Dict[str, Any]:
+def process_out(p: Process, full: bool = True, who: Optional[Principal] = None) -> Dict[str, Any]:
     out = {"id": p.id, "name": p.name, "description": p.description, "version": p.version,
            "minutes_saved": p.minutes_saved or 0, "test_version": p.test_version, "prod_version": p.prod_version,
+           "level": p.level, "owner": p.owner, "desktop_version": p.desktop_version,
            "created_at": iso(p.created_at), "updated_at": iso(p.updated_at)}
+    if who is not None:
+        out["can_edit"] = can_edit(p, who)
     if full:
         out["definition"] = p.definition
     return out
@@ -186,34 +193,35 @@ def stats(db: Session = Depends(get_session)) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------- процессы
-@app.get("/api/processes", dependencies=[Depends(VIEW)])
-def list_processes(db: Session = Depends(get_session)) -> List[Dict[str, Any]]:
-    return [process_out(p, full=False) for p in db.execute(select(Process).order_by(Process.name)).scalars()]
+@app.get("/api/processes")
+def list_processes(db: Session = Depends(get_session), who: Principal = Depends(VIEW)) -> List[Dict[str, Any]]:
+    rows = db.execute(select(Process).where(visible_processes(who)).order_by(Process.name)).scalars()
+    return [process_out(p, full=False, who=who) for p in rows]
 
 
-@app.post("/api/processes", dependencies=[Depends(DEVELOP)], status_code=201)
+@app.post("/api/processes", status_code=201)
 def create_process(body: ProcessIn, db: Session = Depends(get_session),
-                   who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
+                   who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
+    fields = new_process_fields(db, who, body.personal)
     if db.execute(select(Process).where(Process.name == body.name)).scalar_one_or_none():
         raise HTTPException(409, "Процесс с таким именем уже есть")
     p = Process(name=body.name, description=body.description, definition=body.definition or EMPTY_PROCESS,
-                minutes_saved=body.minutes_saved or 0)
+                minutes_saved=body.minutes_saved or 0, **fields)
     db.add(p)
     db.commit()
     db.add(ProcessVersion(process_id=p.id, version=1, definition=p.definition, author=who.username))
-    audit(db, who, "process.create", "process", p.id, {"name": p.name})
-    return process_out(p)
+    audit(db, who, "process.create", "process", p.id, {"name": p.name, "level": p.level})
+    return process_out(p, who=who)
 
 
-@app.get("/api/processes/{pid}", dependencies=[Depends(VIEW)])
-def get_process(pid: int, db: Session = Depends(get_session)) -> Dict[str, Any]:
-    return process_out(get_or_404(db, Process, pid))
+@app.get("/api/processes/{pid}")
+def get_process(p: Process = Depends(process_view), who: Principal = Depends(VIEW)) -> Dict[str, Any]:
+    return process_out(p, who=who)
 
 
-@app.put("/api/processes/{pid}", dependencies=[Depends(DEVELOP)])
-def update_process(pid: int, body: ProcessIn, db: Session = Depends(get_session),
-                   who: Principal = Depends(DEVELOP)) -> Dict[str, Any]:
-    p = get_or_404(db, Process, pid)
+@app.put("/api/processes/{pid}")
+def update_process(pid: int, body: ProcessIn, db: Session = Depends(get_session), p: Process = Depends(process_edit),
+                   who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
     clash = db.execute(select(Process).where(Process.name == body.name, Process.id != pid)).scalar_one_or_none()
     if clash:
         raise HTTPException(409, "Процесс с таким именем уже есть")
@@ -229,12 +237,12 @@ def update_process(pid: int, body: ProcessIn, db: Session = Depends(get_session)
     db.commit()
     if changed:
         audit(db, who, "process.update", "process", p.id, {"version": p.version})
-    return process_out(p)
+    return process_out(p, who=who)
 
 
-@app.delete("/api/processes/{pid}", dependencies=[Depends(DEVELOP)], status_code=204)
-def delete_process(pid: int, db: Session = Depends(get_session), who: Principal = Depends(DEVELOP)) -> Response:
-    p = get_or_404(db, Process, pid)
+@app.delete("/api/processes/{pid}", status_code=204)
+def delete_process(pid: int, db: Session = Depends(get_session), p: Process = Depends(process_edit),
+                   who: Principal = Depends(OPERATE)) -> Response:
     db.execute(delete(Schedule).where(Schedule.process_id == pid))
     db.delete(p)
     db.commit()
@@ -242,16 +250,16 @@ def delete_process(pid: int, db: Session = Depends(get_session), who: Principal 
     return Response(status_code=204)
 
 
-@app.post("/api/processes/{pid}/validate", dependencies=[Depends(VIEW)])
-def validate_process(pid: int, db: Session = Depends(get_session)) -> Dict[str, Any]:
-    errors = validate(get_or_404(db, Process, pid).definition)
+@app.post("/api/processes/{pid}/validate")
+def validate_process(p: Process = Depends(process_view)) -> Dict[str, Any]:
+    errors = validate(p.definition)
     return {"ok": not errors, "errors": errors}
 
 
-@app.post("/api/processes/{pid}/run", dependencies=[Depends(OPERATE)], status_code=201)
-def run_process(pid: int, body: RunIn, db: Session = Depends(get_session),
+@app.post("/api/processes/{pid}/run", status_code=201)
+def run_process(body: RunIn, db: Session = Depends(get_session), p: Process = Depends(process_view),
                 who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
-    p = get_or_404(db, Process, pid)
+    require_server_process(p)
     errors = validate(p.definition)
     if errors:
         raise HTTPException(422, {"message": "Процесс содержит ошибки", "errors": errors})
@@ -271,7 +279,7 @@ def list_jobs(
     db: Session = Depends(get_session),
     who: Principal = Depends(VIEW),
 ) -> List[Dict[str, Any]]:
-    q = select(Job).order_by(Job.id.desc()).limit(limit)
+    q = select(Job).where(visible_jobs(who)).order_by(Job.id.desc()).limit(limit)
     if process_id:
         q = q.where(Job.process_id == process_id)
     if status:
@@ -280,12 +288,12 @@ def list_jobs(
 
 
 @app.get("/api/jobs/{jid}")
-def get_job(jid: int, db: Session = Depends(get_session), who: Principal = Depends(VIEW)) -> Dict[str, Any]:
-    job = get_or_404(db, Job, jid)
+def get_job(job: Job = Depends(job_view), db: Session = Depends(get_session),
+            who: Principal = Depends(VIEW)) -> Dict[str, Any]:
     return {**job_out(job, who), "waiting": services.waiting_reason(db, job)}
 
 
-@app.get("/api/jobs/{jid}/logs", dependencies=[Depends(VIEW)])
+@app.get("/api/jobs/{jid}/logs", dependencies=[Depends(job_view)])
 def job_logs(jid: int, after: int = 0, db: Session = Depends(get_session)) -> List[Dict[str, Any]]:
     rows = db.execute(
         select(JobLog).where(JobLog.job_id == jid, JobLog.id > after).order_by(JobLog.id).limit(2000)
@@ -294,7 +302,7 @@ def job_logs(jid: int, after: int = 0, db: Session = Depends(get_session)) -> Li
             for r in rows]
 
 
-@app.get("/api/jobs/{jid}/artifacts", dependencies=[Depends(VIEW)])
+@app.get("/api/jobs/{jid}/artifacts", dependencies=[Depends(job_view)])
 def job_artifacts(jid: int, db: Session = Depends(get_session)) -> List[Dict[str, Any]]:
     rows = db.execute(
         select(Artifact.id, Artifact.name, Artifact.content_type, Artifact.node_id, Artifact.created_at)
@@ -344,7 +352,7 @@ def delete_robot(rid: int, db: Session = Depends(get_session)) -> Response:
 def _apply_schedule(s: Schedule, body: ScheduleIn, db: Session) -> None:
     if not services.validate_cron(body.cron):
         raise HTTPException(422, "Неверное cron-выражение")
-    get_or_404(db, Process, body.process_id)
+    require_server_process(get_or_404(db, Process, body.process_id))
     s.process_id, s.cron, s.enabled = body.process_id, body.cron, body.enabled
     s.inputs, s.required_tags, s.robot_name = body.inputs, sorted(set(body.tags)), body.robot or None
     s.next_run_at = services.next_run(body.cron) if body.enabled else None
@@ -475,6 +483,7 @@ from .assist import router as assist_router  # noqa: E402
 from .releases import router as releases_router  # noqa: E402
 from .backup import router as backup_router  # noqa: E402
 from .picker import router as picker_router  # noqa: E402
+from .desktop import router as desktop_router  # noqa: E402
 
 app.include_router(extra_router)
 app.include_router(privacy_router)
@@ -490,6 +499,7 @@ app.include_router(marketplace_router)
 app.include_router(oauth_router)
 app.include_router(discovery_router)
 app.include_router(picker_router)
+app.include_router(desktop_router)
 
 # ---------------------------------------------------------------- веб-интерфейс
 if FRONTEND_DIST.exists():

@@ -44,6 +44,10 @@ class Process(Base):
     minutes_saved = Column(Integer, default=0)  # ручной труд за один успешный запуск, минут
     test_version = Column(Integer, nullable=True)  # версия, выложенная в тест
     prod_version = Column(Integer, nullable=True)  # версия, выложенная в прод (её берут расписания, очереди, триггеры)
+    level = Column(String(10), nullable=False, default="corporate")  # corporate | personal (робот сотрудника, см. access.py)
+    owner = Column(String(200), nullable=True)
+    desktop_version = Column(Integer, nullable=True)  # версия личного робота, разрешённая к запуску на компьютере владельца
+    stopped = Column(Text, nullable=True)  # администратор остановил личного робота: причина
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow)
 
@@ -95,6 +99,7 @@ class Job(Base):
     finished_at = Column(DateTime, nullable=True)
     executed_by = Column(String(200), nullable=True)
     environment = Column(String(10), default="dev")  # dev | test | prod
+    client_uid = Column(String(40), nullable=True, index=True)  # запуск на компьютере сотрудника: защита от повторной отправки
 
 
 class JobLog(Base):
@@ -344,7 +349,7 @@ class Release(Base):
     __tablename__ = "process_releases"
     id = Column(Integer, primary_key=True)
     process_id = Column(Integer, index=True, nullable=False)
-    env = Column(String(10), nullable=False)
+    env = Column(String(10), nullable=False)  # test | prod | desktop (личный робот на компьютер владельца)
     version = Column(Integer, nullable=False)
     previous = Column(Integer, nullable=True)            # что было в окружении до выкладки
     status = Column(String(20), default="pending", index=True)  # pending | approved | rejected | cancelled
@@ -354,6 +359,33 @@ class Release(Base):
     decision_comment = Column(Text, default="")
     created_at = Column(DateTime, default=utcnow)
     decided_at = Column(DateTime, nullable=True)
+
+
+class Device(Base):
+    """Компьютер сотрудника с GebRPA Desktop. Его токен годится только для личных роботов этого сотрудника."""
+    __tablename__ = "desktop_devices"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(200), index=True, nullable=False)
+    user_id = Column(Integer, nullable=True)  # пусто — вход по RPA_TOKEN или режим разработки
+    token_hash = Column(String(100), nullable=False, unique=True)
+    hostname = Column(String(200), default="")
+    os = Column(String(50), default="")
+    app_version = Column(String(50), default="")
+    revoked = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=utcnow)
+    last_seen = Column(DateTime, default=utcnow)
+
+
+class DesktopPolicy(Base):
+    """Правила для личных роботов (rpa_engine/policy.py). Есть политика по умолчанию — личные роботы включены."""
+    __tablename__ = "desktop_policies"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), nullable=False, unique=True)
+    is_default = Column(Boolean, default=False)
+    users = Column(JSON, default=list)  # логины, к которым применяется (кроме политики по умолчанию)
+    rules = Column(JSON, default=dict)
+    updated_by = Column(String(200), default="")
+    updated_at = Column(DateTime, default=utcnow)
 
 
 class DiscoveryLink(Base):
@@ -369,9 +401,12 @@ class DiscoveryLink(Base):
 
 
 _MIGRATIONS = {
-    "processes": {"minutes_saved": "INTEGER DEFAULT 0", "test_version": "INTEGER", "prod_version": "INTEGER"},
+    "processes": {"minutes_saved": "INTEGER DEFAULT 0", "test_version": "INTEGER", "prod_version": "INTEGER",
+                  "level": "VARCHAR(10) NOT NULL DEFAULT 'corporate'", "owner": "VARCHAR(200)", "desktop_version": "INTEGER",
+                  "stopped": "TEXT"},
     "discovery_events": {"kind": "VARCHAR(10) DEFAULT 'window'", "role": "VARCHAR(20) DEFAULT ''", "name": "VARCHAR(120) DEFAULT ''"},
-    "jobs": {"queue_id": "INTEGER", "started_by": "VARCHAR(200)", "environment": "VARCHAR(10) DEFAULT 'dev'"},
+    "jobs": {"queue_id": "INTEGER", "started_by": "VARCHAR(200)", "environment": "VARCHAR(10) DEFAULT 'dev'",
+             "client_uid": "VARCHAR(40)"},
 }
 
 
