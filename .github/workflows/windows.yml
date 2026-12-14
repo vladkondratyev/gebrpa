@@ -51,12 +51,13 @@ jobs:
           $ok = $false
           foreach ($i in 1..120) {
             Start-Sleep 3
-            try { if ((Invoke-RestMethod http://localhost:8130/api/robots | Where-Object online).name -eq "ci") { $ok = $true; break } } catch {}
+            # скобки нужны: без них список приходит в фильтр одним объектом
+            try { $r = @((Invoke-RestMethod http://127.0.0.1:8130/api/robots) | Where-Object { $_.online -and $_.name -eq "ci" }); if ($r.Count) { $ok = $true; break } } catch { $last = $_ }
             if ($p.HasExited) { break }
           }
           Get-Content start.log
           taskkill /T /F /PID $p.Id
-          if (-not $ok) { throw "start.bat: робот не подключился" }
+          if (-not $ok) { throw "start.bat: робот не подключился. $last" }
       - uses: actions/upload-artifact@v4
         with:
           name: gebrpa-windows-x64
