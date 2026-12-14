@@ -2,7 +2,7 @@
 #   pip install pyinstaller && pyinstaller packaging/windows/gebrpa.spec
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parents[1]
 ICON = str(Path(SPECPATH) / "gebrpa.ico")
@@ -11,7 +11,7 @@ hidden = collect_submodules("rpa_engine") + collect_submodules("rpa_robot") + co
 
 
 def program(script, name, console):
-    a = Analysis([str(Path(SPECPATH) / script)], pathex=[str(ROOT)], hiddenimports=hidden,
+    a = Analysis([str(Path(SPECPATH) / script)], pathex=[str(ROOT)], hiddenimports=hidden, datas=collect_data_files("tzdata"),
                  excludes=["pytest", "orchestrator", "fastapi", "sqlalchemy"])
     exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name=name, console=console, icon=ICON, upx=False)
     return exe, a

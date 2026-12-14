@@ -319,7 +319,7 @@ def test_healing_ai_fallback(monkeypatch):
 def test_self_healing_desktop(monkeypatch):
     from rpa_engine.blocks import desktop
 
-    monkeypatch.setattr(desktop, "find", lambda sel, action="find", text="": (
+    monkeypatch.setattr(desktop, "find", lambda sel, action="find", text="", mouse=None: (
         {"name": "Равно"} if "id=Equals" in sel else None))
     monkeypatch.setattr(desktop, "inspect_tree", lambda app, window, depth=6, limit=1500: [
         {"depth": 1, "role": "AXButton", "id": "Equals", "name": "Равно",

@@ -281,7 +281,8 @@ def list_jobs(
 
 @app.get("/api/jobs/{jid}")
 def get_job(jid: int, db: Session = Depends(get_session), who: Principal = Depends(VIEW)) -> Dict[str, Any]:
-    return job_out(get_or_404(db, Job, jid), who)
+    job = get_or_404(db, Job, jid)
+    return {**job_out(job, who), "waiting": services.waiting_reason(db, job)}
 
 
 @app.get("/api/jobs/{jid}/logs", dependencies=[Depends(VIEW)])

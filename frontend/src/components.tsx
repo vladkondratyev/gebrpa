@@ -59,6 +59,36 @@ export function showValue(v: unknown): string {
   return JSON.stringify(v);
 }
 
+/** Как подключить робота: команды с адресом этого сервера. */
+export function ConnectRobot({ tags = [] }: { tags?: string[] }) {
+  const [auth, setAuth] = useState(false);
+  const [exe, setExe] = useState(false);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    api<{ auth: boolean }>("/api/health").then((h) => setAuth(h.auth)).catch(() => {});
+  }, []);
+  const server = window.location.origin.replace(":5173", ":8000");
+  const all = [...new Set(["web", "excel", ...tags.filter((t) => !t.startsWith("os=") && t !== "desktop")])];
+  const command = `${exe ? ".\\gebrpa-robot.exe" : "python -m rpa_robot"} agent --server ${server} --name robot-01 --tags ${all.join(",")}${auth ? " --token <токен>" : ""}`;
+  const copy = () => navigator.clipboard?.writeText(command).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); }).catch(() => {});
+  return (
+    <div className="connect-robot">
+      <div className="seg">
+        <button type="button" className={exe ? "small" : "small on"} onClick={() => setExe(false)}>Python</button>
+        <button type="button" className={exe ? "small on" : "small"} onClick={() => setExe(true)}>Windows без Python</button>
+      </div>
+      <pre className="json">{exe ? "" : "pip install -r requirements.txt\npython -m playwright install chromium\n"}{command}</pre>
+      <button type="button" className="secondary small" onClick={copy}>{copied ? "Скопировано" : "Копировать команду запуска"}</button>
+      <p className="muted small">
+        Выполните в папке GebRPA на компьютере, где робот должен работать, и не закрывайте окно.
+        {auth && " Токен — RPA_TOKEN сервера или токен пользователя с ролью «Робот» (раздел «Пользователи»)."}
+        {exe && " Программа — в архиве gebrpa-windows-x64 со страницы загрузки."}
+        {" "}Если сервер и робот на одном компьютере, в следующий раз запускайте всё сразу: <code>python -m orchestrator start</code>.
+      </p>
+    </div>
+  );
+}
+
 /** Диалог запуска: входные переменные, метки, конкретный робот. */
 export function RunDialog({
   processId,
@@ -82,7 +112,7 @@ export function RunDialog({
   );
   const [tags, setTags] = useState("");
   const [robot, setRobot] = useState("");
-  const [robots, setRobots] = useState<Robot[]>([]);
+  const [robots, setRobots] = useState<Robot[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -139,7 +169,7 @@ export function RunDialog({
           <span>Робот</span>
           <select value={robot} onChange={(e) => setRobot(e.target.value)}>
             <option value="">Любой подходящий</option>
-            {robots.map((r) => (
+            {(robots || []).map((r) => (
               <option key={r.id} value={r.name}>
                 {r.name} {r.online ? "" : "(не в сети)"}
               </option>
@@ -150,6 +180,12 @@ export function RunDialog({
           <span>Требуемые метки</span>
           <input placeholder="например os=linux, web" value={tags} onChange={(e) => setTags(e.target.value)} />
         </label>
+        {robots && !robots.some((r) => r.online) && (
+          <div className="warn-box small">
+            <b>Нет роботов в сети.</b> Процесс встанет в очередь и начнётся, когда вы запустите робота, — на следующей странице будет
+            команда. Проверить логику без робота можно кнопкой «🐞 Отладка» в дизайнере.
+          </div>
+        )}
         {error && <pre className="error-box">{error}</pre>}
         <div className="row end">
           <button type="button" className="secondary" onClick={onClose}>

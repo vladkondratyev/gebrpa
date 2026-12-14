@@ -33,7 +33,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from ..context import Context
-from ..registry import Output, Param, block
+from ..registry import DIRECTIONS, MOUSE_BUTTON, Output, Param, block
 from ..selectors import match, native_roles, parse_selector, short_role
 
 P = Dict[str, Any]
@@ -104,6 +104,13 @@ function run(argv) {
     el.value = q.text;
   } else if (q.action === 'focus') {
     try { el.focused = true; } catch (e) {}
+  } else if (q.action === 'rect' || q.action === 'reveal') {
+    try { el.actions.byName('AXScrollToVisible').perform(); } catch (e) {}
+    if (q.action === 'rect') {
+      try { proc.frontmost = true; } catch (e) {}
+      const p = el.position(), z = el.size();
+      i.rect = [p[0], p[1], p[0] + z[0], p[1] + z[1]];
+    }
   }
   return JSON.stringify({found: true, element: i});
 }
@@ -260,13 +267,52 @@ def _uia_one(sel: Dict[str, str]) -> Any:
     return found[idx] if len(found) > idx else None
 
 
+def _reveal(el: Any) -> None:
+    """Прокрутить список так, чтобы элемент стал виден (если программа это умеет)."""
+    try:
+        el.iface_scroll_item.ScrollIntoView()
+    except Exception:
+        pass
+
+
+def _bring_to_front(el: Any) -> None:
+    """Окно должно быть сверху, иначе щелчок достанется тому, что его закрывает. Открытые меню не трогаем:
+    от смены активного окна они закрываются."""
+    import ctypes
+
+    try:
+        if el.element_info.control_type in ("Menu", "MenuItem"):
+            return
+        top = el.top_level_parent()
+        if ctypes.windll.user32.GetForegroundWindow() != top.handle:
+            top.set_focus()
+            time.sleep(0.2)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- общий слой
-def find(sel_text: str, action: str = "find", text: str = "") -> Optional[Dict[str, Any]]:
+MOUSE_ACTIONS = ("mouse", "hover", "wheel")
+
+
+def find(sel_text: str, action: str = "find", text: str = "", mouse: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Ищет элемент и выполняет действие: click (нажать без мыши), mouse (щёлкнуть мышью: button, clicks),
+    hover, wheel (direction, amount), reveal (прокрутить до элемента), set, focus."""
     sel = parse_selector(sel_text)
     if SYSTEM == "Darwin":
+        if action in MOUSE_ACTIONS:
+            res = _mac_query(sel, "rect")
+            if not res.get("found"):
+                return None
+            _mouse_at(res["element"]["rect"], action, mouse or {})
+            return res["element"]
         res = _mac_query(sel, action, text=text)
         return res.get("element") if res.get("found") else None
     if SYSTEM == "Windows":
+        if action in MOUSE_ACTIONS:
+            from . import vision
+
+            vision.ensure_dpi_aware()  # до чтения координат: иначе при масштабе 125–150 % щёлкнем мимо
         el = _uia_one(sel)
         if el is None:
             return None
@@ -275,6 +321,13 @@ def find(sel_text: str, action: str = "find", text: str = "") -> Optional[Dict[s
                 el.invoke()
             except Exception:
                 el.click_input()
+        elif action in MOUSE_ACTIONS:
+            _reveal(el)
+            _bring_to_front(el)
+            r = el.element_info.rectangle
+            _mouse_at((r.left, r.top, r.right, r.bottom), action, mouse or {})
+        elif action == "reveal":
+            _reveal(el)
         elif action == "set":
             try:
                 el.set_edit_text(text)
@@ -290,19 +343,36 @@ def find(sel_text: str, action: str = "find", text: str = "") -> Optional[Dict[s
     raise RuntimeError("Селекторы окон поддерживаются в Windows и macOS; в Linux используйте блоки Vision")
 
 
-def wait_for(ctx: Context, sel_text: str, timeout: float, action: str = "find", text: str = "") -> Dict[str, Any]:
+def _mouse_at(rect: Any, action: str, opts: Dict[str, Any]) -> None:
+    """Мышь — в середину элемента; координаты экранные, как их отдаёт система."""
+    from . import vision
+
+    left, top, right, bottom = rect
+    if right <= left or bottom <= top:
+        raise RuntimeError("Элемент найден, но на экране его не видно")
+    x, y = (left + right) / 2, (top + bottom) / 2
+    if action == "mouse":
+        vision.mouse_click(x, y, opts.get("button") or "left", int(opts.get("clicks") or 1))
+    else:
+        vision.mouse_move(x, y)
+        if action == "wheel":
+            vision.mouse_wheel(opts.get("direction") or "down", int(opts.get("amount") or 5))
+
+
+def wait_for(ctx: Context, sel_text: str, timeout: float, action: str = "find", text: str = "",
+             mouse: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     deadline = time.monotonic() + timeout
     last_error: Optional[Exception] = None
     while True:
         ctx.check_cancel()
         try:
-            el = find(sel_text, action, text)
+            el = find(sel_text, action, text, mouse)
             if el is not None:
                 return el
         except RuntimeError as exc:  # окно ещё не открылось
             last_error = exc
         if time.monotonic() >= deadline:
-            healed = _heal(ctx, sel_text, action, text) if timeout > 0 else None
+            healed = _heal(ctx, sel_text, action, text, mouse) if timeout > 0 else None
             if healed is not None:
                 return healed
             raise RuntimeError(f"Элемент «{sel_text}» не найден за {timeout:g} с"
@@ -310,21 +380,22 @@ def wait_for(ctx: Context, sel_text: str, timeout: float, action: str = "find", 
         time.sleep(0.5)
 
 
-def _heal(ctx: Context, sel_text: str, action: str, text: str) -> Optional[Dict[str, Any]]:
+def _heal(ctx: Context, sel_text: str, action: str, text: str,
+          mouse: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Самовосстановление селектора окна (см. rpa_engine.healing)."""
     from .. import healing
 
     if not healing.enabled(ctx):
         return None
     try:
-        found = healing.heal_desktop(ctx, sel_text, action, inspect_tree)
+        found = healing.heal_desktop(ctx, sel_text, "click" if action == "mouse" else action, inspect_tree)
     except Exception as exc:
         ctx.log(f"Самовосстановление не удалось: {exc}", "warning")
         return None
     if not found:
         return None
     new, reason = found
-    el = find(new, action, text)
+    el = find(new, action, text, mouse)
     if el is not None:
         ctx.report_selector_fix(ctx.current_node, sel_text, new, reason)
     return el
@@ -451,12 +522,48 @@ def activate(ctx: Context, p: P) -> None:
 
 
 @block(
-    "desktop.click", "Нажать элемент", CAT, params=[SELECTOR, TIMEOUT],
-    description="Нажимает кнопку, пункт меню, флажок и т.п. по селектору (без координат мыши).",
+    "desktop.click", "Нажать элемент", CAT,
+    params=[SELECTOR, MOUSE_BUTTON, Param("double", "Двойной клик", "boolean", default=False), TIMEOUT],
+    description="Нажимает кнопку, пункт меню, флажок, строку и т.п. по селектору. Обычное нажатие — без мыши; "
+                "двойной клик и правая кнопка — настоящей мышью, экран робота не должен быть заблокирован.",
 )
 def click(ctx: Context, p: P) -> None:
-    el = wait_for(ctx, p["selector"], float(p["timeout"] or 10), "click")
-    ctx.log(f"Нажато: {el.get('name') or el.get('description') or el.get('role')}")
+    button, clicks = p["button"] or "left", 2 if p["double"] else 1
+    action = "click" if button == "left" and clicks == 1 else "mouse"
+    el = wait_for(ctx, p["selector"], float(p["timeout"] or 10), action, mouse={"button": button, "clicks": clicks})
+    how = {"click": "Нажато", "mouse": "Двойной клик" if clicks == 2 else "Клик правой кнопкой" if button == "right" else "Клик"}[action]
+    ctx.log(f"{how}: {el.get('name') or el.get('description') or el.get('role')}")
+
+
+@block(
+    "desktop.hover", "Навести мышь", CAT, params=[SELECTOR, TIMEOUT],
+    description="Наводит мышь на элемент окна: подменю, подсказки, появляющиеся кнопки.",
+)
+def hover(ctx: Context, p: P) -> None:
+    wait_for(ctx, p["selector"], float(p["timeout"] or 10), "hover")
+
+
+@block(
+    "desktop.scroll", "Прокрутить", CAT,
+    params=[Param("mode", "Куда", "select", default="down", options=[*DIRECTIONS, "element"],
+                  labels={**DIRECTIONS, "element": "до элемента"}),
+            Param("selector", "Селектор элемента", picker="element",
+                  help="Для «до элемента» — сам элемент. Иначе — список или окно, которое прокрутить; пусто — там, где сейчас мышь"),
+            Param("amount", "Щелчков колеса", "number", default=5), TIMEOUT],
+    description="Прокрутка (скролл) списков, таблиц и окон программ колесом мыши или сразу до нужного элемента.",
+)
+def scroll(ctx: Context, p: P) -> None:
+    from . import vision
+
+    mode, amount = p["mode"] or "down", int(p["amount"] or 5)
+    if mode == "element":
+        if not p["selector"]:
+            raise ValueError("укажите селектор элемента, до которого прокрутить")
+        wait_for(ctx, p["selector"], float(p["timeout"] or 10), "reveal")
+    elif p["selector"]:
+        wait_for(ctx, p["selector"], float(p["timeout"] or 10), "wheel", mouse={"direction": mode, "amount": amount})
+    else:
+        vision.mouse_wheel(mode, amount)
 
 
 @block(

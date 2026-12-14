@@ -31,6 +31,9 @@ jobs:
       - name: Выбор элементов на живых окнах
         timeout-minutes: 6
         run: python -m pytest -v -rs -x -o faulthandler_timeout=45 tests/test_picker.py
+      - name: Мышь и прокрутка на живых окнах
+        timeout-minutes: 4
+        run: python -m pytest -v -rs -x -o faulthandler_timeout=45 tests/test_v13.py
       - name: Сборка
         run: pyinstaller --noconfirm packaging/windows/gebrpa.spec
       - name: Проверка сборки
@@ -38,9 +41,22 @@ jobs:
         run: |
           $p = Start-Process "dist/GebRPA/GebRPA Picker.exe" "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "GebRPA Picker: код $($p.ExitCode)" }
-          '{"nodes":[{"id":"s","type":"core.start","params":{}},{"id":"e","type":"core.end","params":{}}],"edges":[{"source":"s","sourceHandle":"out","target":"e"}],"variables":[],"outputs":[]}' | Out-File p.json -Encoding utf8NoBOM
+          '{"nodes":[{"id":"s","type":"core.start","params":{}},{"id":"d","type":"date.now","params":{"zone":"Europe/Moscow","result":"d"}},{"id":"e","type":"core.end","params":{}}],"edges":[{"source":"s","sourceHandle":"out","target":"d"},{"source":"d","sourceHandle":"out","target":"e"}],"variables":[],"outputs":[]}' | Out-File p.json -Encoding utf8NoBOM
           & dist/GebRPA/gebrpa-robot.exe run p.json
           if ($LASTEXITCODE -ne 0) { throw "gebrpa-robot: код $LASTEXITCODE" }
+      - name: Запуск одной командой (start.bat)
+        shell: pwsh
+        run: |
+          $p = Start-Process cmd "/c start.bat --no-browser --port 8130 --name ci > start.log 2>&1" -PassThru
+          $ok = $false
+          foreach ($i in 1..120) {
+            Start-Sleep 3
+            try { if ((Invoke-RestMethod http://localhost:8130/api/robots | Where-Object online).name -eq "ci") { $ok = $true; break } } catch {}
+            if ($p.HasExited) { break }
+          }
+          Get-Content start.log
+          taskkill /T /F /PID $p.Id
+          if (-not $ok) { throw "start.bat: робот не подключился" }
       - uses: actions/upload-artifact@v4
         with:
           name: gebrpa-windows-x64

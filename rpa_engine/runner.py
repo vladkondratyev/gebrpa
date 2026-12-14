@@ -28,7 +28,7 @@ from .context import Cancelled, Context
 from .registry import get_block
 
 MAX_STEPS = 1_000_000
-NO_RENDER_KINDS = {"code", "expression", "variable", "secret"}
+NO_RENDER_KINDS = {"code", "expression", "variable", "secret", "lines"}
 
 
 class DefinitionError(Exception):

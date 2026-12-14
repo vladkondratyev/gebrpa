@@ -20,6 +20,7 @@ import { navigate } from "../App";
 import { DiffView, parseValue, ProcessDiff, RunDialog, showValue } from "../components";
 import { PickerDialog, PickOption, renameOutput } from "./Picker";
 import { DebugPanel, DebugState, TestCase, TestsSection } from "./DebugPanel";
+import { VarInfo, VarInput, VarsCtx } from "./VarField";
 
 type Mock = { output?: string; vars?: Record<string, unknown>; error?: string };
 type BlockData = {
@@ -42,6 +43,8 @@ const CATEGORY_COLORS: Record<string, string> = {
   ИИ: "#9333ea",
   Банк: "#b45309",
   Данные: "#475569",
+  "Списки и словари": "#0f766e",
+  "Дата и время": "#be185d",
   Интеграции: "#2563eb",
   Почта: "#0891b2",
   Уведомления: "#ca8a04",
@@ -50,6 +53,10 @@ const CATEGORY_COLORS: Record<string, string> = {
   Яндекс: "#dc2626",
   "Яндекс · Хранилища": "#ea580c",
 };
+
+/** В палитре сначала то, с чего начинают; остальные разделы — в порядке каталога. */
+const CATEGORY_ORDER = ["Логика", "Данные", "Списки и словари", "Дата и время", "Web", "Desktop", "Vision · Citrix", "Excel", "Файлы", "Почта", "Документы"];
+const categoryRank = (c: string) => (CATEGORY_ORDER.indexOf(c) + 1) || 99;
 
 let idCounter = 0;
 const newId = () => `n${Date.now().toString(36)}${(idCounter++).toString(36)}`;
@@ -66,7 +73,7 @@ function summary(def: BlockDef | undefined, params: Record<string, unknown>): st
   const p = def.params.find((x) => x.required && x.kind !== "code") || def.params[0];
   if (!p) return "";
   const v = params[p.name] ?? p.default;
-  const s = showValue(v);
+  const s = p.labels?.[String(v)] || showValue(v);
   return s ? `${p.label}: ${s.length > 38 ? s.slice(0, 38) + "…" : s}` : "";
 }
 
@@ -272,6 +279,15 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
       // «text» в «Клике по тексту» — надпись на экране, а в «Ввести в поле» — вводимый текст: не путать
       if (names.has(k) && (o.block === from || k === "timeout" || k === "result" || (k === "text" && /set_text|fill/.test(from)))) params[k] = v;
     });
+    const old = node.data.params;
+    if (o.block !== from) {  // двойной клик, кнопка мыши и направление прокрутки в окнах и на картинках называются по-разному
+      if (names.has("button") && old.button) params.button = old.button;
+      if (names.has("clicks") && old.double) params.clicks = 2;
+      if (names.has("double") && Number(old.clicks) === 2) params.double = true;
+      if (names.has("amount") && old.amount) params.amount = old.amount;
+      if (names.has("direction") && old.mode && old.mode !== "element") params.direction = old.mode;
+      if (names.has("mode") && old.direction) params.mode = old.direction;
+    }
     updateNode(node.id, { blockType: o.block, params: { ...params, ...o.params }, ...(o.block === from ? {} : { mock: undefined }) });
     if (o.block !== from) {
       setEdges((eds) => eds.map((e) => e.source === node.id ? { ...e, sourceHandle: renameOutput(e.sourceHandle || "out", def.outputs.map((x) => x.name)) } : e));
@@ -424,11 +440,57 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
     return [...s].sort();
   }, [nodes, meta, byType]);
 
+  /** Переменные для кнопки «{x}»: сначала результаты блоков выше по схеме (ближайшие первыми), потом входные, потом остальные. */
+  const vars = useMemo(() => {
+    const depth = new Map<string, number>();
+    if (current) {
+      const queue = [current.id];
+      const seen = new Map([[current.id, 0]]);
+      while (queue.length) {
+        const cur = queue.shift()!;
+        edges.filter((e) => e.target === cur).forEach((e) => {
+          if (!depth.has(e.source)) depth.set(e.source, seen.get(cur)! + 1);
+          if (!seen.has(e.source)) { seen.set(e.source, seen.get(cur)! + 1); queue.push(e.source); }
+        });
+      }
+    }
+    const found = new Map<string, VarInfo & { rank: number }>();
+    const add = (name: string, from: string, rank: number, before: boolean) => {
+      const old = found.get(name);
+      if (name && (!old || rank < old.rank)) found.set(name, { name, from, rank, before });
+    };
+    const known = new Set<string>(["last_error"]);
+    meta.variables.forEach((v) => add(v.name, "входная переменная", 1000, true));
+    nodes.forEach((n) => {
+      const def = byType[n.data.blockType];
+      const at = depth.get(n.id);
+      const from = `«${n.data.label || def?.title || n.data.blockType}»`;
+      const put = (name: string) => { if (n.id !== current?.id || at !== undefined) add(name, from, at ?? 2000, at !== undefined); };
+      def?.params.forEach((p) => {
+        const v = n.data.params[p.name];
+        if (p.kind === "variable" && typeof v === "string" && v) put(v);
+      });
+      Object.keys(n.data.mock?.vars || {}).forEach((v) => known.add(v));
+      if (n.data.blockType === "core.python") {
+        const code = String(n.data.params.code || "");
+        for (const m of code.matchAll(/^([\p{L}_][\p{L}\p{N}_]*)\s*(?:[-+*/|&]?=)(?!=)/gmu)) put(m[1]);
+        for (const m of code.replace(/#.*$/gm, "").matchAll(/[\p{L}_][\p{L}\p{N}_]*/gu)) known.add(m[0]);
+      }
+      if (def?.error_output && edges.some((e) => e.source === n.id && e.sourceHandle === "error")) add("last_error", "текст последней ошибки", 1500, true);
+    });
+    const list = [...found.values()].sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name))
+      .map(({ name, from, before }) => ({ name, from, before, sample: debugState?.variables?.[name] }));
+    list.forEach((v) => known.add(v.name));
+    return { list, known };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes, edges, meta, byType, current?.id, debugState]);
+
   if (loadError) return <div className="page"><div className="error-box">{loadError}</div></div>;
   if (!proc) return <div className="page muted">Загрузка…</div>;
 
   return (
     <CatalogCtx.Provider value={byType}>
+    <VarsCtx.Provider value={vars}>
       <div className="designer">
         <div className="designer-bar">
           <a href="#/processes" className="link" onClick={(e) => { if (dirty && !confirm("Есть несохранённые изменения. Уйти?")) e.preventDefault(); }}>
@@ -579,6 +641,7 @@ function DesignerInner({ processId, focusNode }: { processId: number; focusNode:
           />
         )}
       </div>
+    </VarsCtx.Provider>
     </CatalogCtx.Provider>
   );
 }
@@ -645,6 +708,14 @@ function AssistPanel({ processId, current, onApply, onClose }: { processId: numb
 
 function Palette({ catalog, onAdd }: { catalog: BlockDef[]; onAdd: (type: string) => void }) {
   const [q, setQ] = useState("");
+  const [closed, setClosed] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("palette-closed") || "[]"); } catch { return []; }
+  });
+  const toggle = (cat: string) => {
+    const next = closed.includes(cat) ? closed.filter((c) => c !== cat) : [...closed, cat];
+    setClosed(next);
+    try { localStorage.setItem("palette-closed", JSON.stringify(next)); } catch { /* приватный режим: просто не запомним */ }
+  };
   const groups = useMemo(() => {
     const s = q.trim().toLowerCase();
     const out: Record<string, BlockDef[]> = {};
@@ -657,10 +728,12 @@ function Palette({ catalog, onAdd }: { catalog: BlockDef[]; onAdd: (type: string
   return (
     <aside className="palette">
       <input placeholder="Поиск блока…" value={q} onChange={(e) => setQ(e.target.value)} />
-      {Object.entries(groups).map(([cat, blocks]) => (
+      {Object.entries(groups).sort((a, b) => categoryRank(a[0]) - categoryRank(b[0])).map(([cat, blocks]) => (
         <div key={cat} className="palette-group">
-          <div className="palette-cat" style={{ color: CATEGORY_COLORS[cat] }}>{cat}</div>
-          {blocks.map((b) => (
+          <button type="button" className="palette-cat" style={{ color: CATEGORY_COLORS[cat] }} onClick={() => toggle(cat)} aria-expanded={!!q || !closed.includes(cat)}>
+            {!q && closed.includes(cat) ? "▸" : "▾"} {cat} <span className="muted">{blocks.length}</span>
+          </button>
+          {(q || !closed.includes(cat)) && blocks.map((b) => (
             <div
               key={b.type}
               className="palette-item"
@@ -675,6 +748,7 @@ function Palette({ catalog, onAdd }: { catalog: BlockDef[]; onAdd: (type: string
           ))}
         </div>
       ))}
+      {Object.keys(groups).length === 0 && <p className="muted small">Ничего не нашлось. Попробуйте короче: «клик», «дата», «список».</p>}
       <p className="muted small">Перетащите блок на холст или дважды щёлкните.</p>
     </aside>
   );
@@ -776,30 +850,8 @@ function ParamField({ p, value, onChange, onPick, pickTitle }: { p: ParamDef; va
     case "select":
       input = (
         <select value={String(v)} onChange={(e) => onChange(e.target.value)}>
-          {(p.options || []).map((o) => <option key={o} value={o}>{o}</option>)}
+          {(p.options || []).map((o) => <option key={o} value={o}>{p.labels?.[o] || o}</option>)}
         </select>
-      );
-      break;
-    case "code":
-    case "text":
-      input = (
-        <textarea
-          className={p.kind === "code" ? "code" : ""}
-          rows={p.kind === "code" ? 12 : 4}
-          spellCheck={false}
-          value={String(v)}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (p.kind === "code" && e.key === "Tab") {
-              e.preventDefault();
-              const t = e.currentTarget;
-              const s = t.selectionStart;
-              const next = t.value.slice(0, s) + "    " + t.value.slice(t.selectionEnd);
-              onChange(next);
-              requestAnimationFrame(() => t.setSelectionRange(s + 4, s + 4));
-            }
-          }}
-        />
       );
       break;
     case "secret":
@@ -808,19 +860,22 @@ function ParamField({ p, value, onChange, onPick, pickTitle }: { p: ParamDef; va
     case "variable":
       input = <input list="known-vars" value={String(v)} onChange={(e) => onChange(e.target.value.replace(/[^\p{L}\p{N}_]/gu, ""))} />;
       break;
-    case "number":
-      input = <input value={String(v)} inputMode="decimal" onChange={(e) => onChange(e.target.value)} />;
-      break;
-    case "expression":
-      input = <input className="code" value={String(v)} spellCheck={false} onChange={(e) => onChange(e.target.value)} />;
-      break;
-    default:
-      input = <input value={String(v)} onChange={(e) => onChange(e.target.value)} />;
+    default: {
+      const code = p.kind === "code";
+      return (
+        <VarInput label={label} title={p.label} value={String(v)} onChange={onChange} help={p.help} suggest={p.suggest}
+                  mode={code && p.name === "code" ? "code" : p.kind === "expression" ? "expression" : "template"}
+                  rows={code ? (p.name === "code" ? 12 : 3) : p.kind === "text" || p.kind === "lines" ? 4 : undefined}
+                  className={code || p.kind === "expression" ? "code" : ""}
+                  extraNames={code ? ["item", "number"] : undefined} />
+      );
+    }
   }
   return (
     <label className="field">
       {label}
       {input}
+      {p.kind === "variable" && v && <small className="muted">Дальше в процессе: <code>{`{{ ${v} }}`}</code> — или кнопка «{"{x}"}» у поля.</small>}
       {p.help && <small className="muted">{p.help}</small>}
     </label>
   );
@@ -947,7 +1002,8 @@ function ProcessSettings({ proc, meta, onChange, tests }: { proc: Process; meta:
       <h4>Подсказки</h4>
       <ul className="muted small hints">
         <li>Пароли и ключи — в разделе «Секреты»: <code>{"{{ secret('имя') }}"}</code>, в журнале они скрываются.</li>
-        <li>В любом текстовом параметре: <code>{"{{ выражение }}"}</code>, например <code>{"{{ row['Сумма'] * 2 }}"}</code>.</li>
+        <li>Результат блока попадает в переменную из поля «Записать в». Чтобы вставить её в другой блок, нажмите «{"{x}"}» у поля или наберите <code>{"{{"}</code>.</li>
+        <li>В любом текстовом поле можно считать: <code>{"{{ row['Сумма'] * 2 }}"}</code>.</li>
         <li>Выход «Тело» цикла можно не замыкать: в конце ветки выполнение вернётся в цикл.</li>
         <li>Ctrl+S — сохранить, Ctrl+C / Ctrl+V — копировать блоки, Delete — удалить.</li>
       </ul>

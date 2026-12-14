@@ -1,5 +1,6 @@
 """Командная строка оркестратора.
 
+  python -m orchestrator start                                 # всё сразу: сервер и робот на этом компьютере
   python -m orchestrator create-user admin --role admin       # пароль спросит
   python -m orchestrator export ./processes [--git]            # процессы в JSON-файлы (+ коммит в Git)
   python -m orchestrator import ./processes                    # загрузить JSON-файлы процессов
@@ -27,6 +28,13 @@ from .security import ALL_ROLES, hash_password
 def main() -> int:
     ap = argparse.ArgumentParser(prog="python -m orchestrator")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("start", help="запустить сервер и робота на этом компьютере одной командой")
+    s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 — открыть доступ из сети (сначала создайте пользователей)")
+    s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--name", default="", help="имя робота (по умолчанию — имя компьютера)")
+    s.add_argument("--tags", default="web,excel", help="метки робота через запятую")
+    s.add_argument("--no-robot", action="store_true", help="только сервер")
+    s.add_argument("--no-browser", action="store_true", help="не открывать браузер")
     u = sub.add_parser("create-user", help="создать пользователя или сменить пароль")
     u.add_argument("username")
     u.add_argument("--role", default="admin", choices=ALL_ROLES)
@@ -50,6 +58,9 @@ def main() -> int:
     r.add_argument("--overwrite-secrets", action="store_true")
     r.add_argument("--dry-run", action="store_true", help="только показать, что будет сделано")
     args = ap.parse_args()
+    if args.cmd == "start":
+        from .local import start
+        return start(args.host, args.port, args.name, args.tags, not args.no_robot, not args.no_browser)
     if args.cmd == "mcp-stdio":
         from .mcp import stdio_bridge
         if not args.token:

@@ -182,7 +182,8 @@ def _imap_utf7(s: str) -> str:
 )
 def send(ctx: Context, p: P) -> None:
     msg = EmailMessage()
-    msg["From"], msg["To"], msg["Subject"] = p["sender"], ", ".join(_list(p["to"])), p["subject"]
+    # в теме перевод строки недопустим, а текст со страницы или из документа часто многострочный
+    msg["From"], msg["To"], msg["Subject"] = p["sender"], ", ".join(_list(p["to"])), " ".join(str(p["subject"]).split())
     if p["cc"]:
         msg["Cc"] = ", ".join(_list(p["cc"]))
     body = str(p["body"] or "")

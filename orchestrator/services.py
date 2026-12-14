@@ -20,7 +20,7 @@ from .models import (
 )
 
 log = logging.getLogger("rpa.orchestrator")
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 ROBOT_ONLINE_SECONDS = 30      # робот онлайн, если heartbeat был не позже
 ROBOT_LOST_SECONDS = 120       # запуск падает, если его робот молчит дольше
@@ -66,6 +66,48 @@ def create_job(
     db.commit()
     db.refresh(job)
     return job
+
+
+def waiting_reason(db: Session, job: Job) -> Optional[Dict[str, Any]]:
+    """Почему запуск стоит в очереди — словами для пользователя.
+    code: no_robots | offline | robot_offline | tags | desktop | busy | soon; need_robot — нужно подключить робота."""
+    if job.status != "queued":
+        return None
+
+    def out(code: str, text: str, need_robot: bool = False, **extra: Any) -> Dict[str, Any]:
+        return {"code": code, "text": text, "need_robot": need_robot, **extra}
+
+    robots = db.execute(select(Robot).order_by(Robot.name)).scalars().all()
+    online = [r for r in robots if robot_online(r)]
+    if not robots:
+        return out("no_robots", "К оркестратору ещё не подключён ни один робот. Процессы выполняет робот — отдельная "
+                                "программа на том компьютере, где нужно нажимать кнопки и открывать файлы.", True)
+    if job.robot_name:
+        robot = next((r for r in robots if r.name == job.robot_name), None)
+        if robot is None or not robot_online(robot):
+            return out("robot_offline", f"Запуск назначен роботу «{job.robot_name}», а он не в сети. "
+                                        "Запустите этого робота или выберите другого.", True)
+        online = [robot]
+    if not online:
+        return out("offline", f"Ни один робот не в сети (подключались: {', '.join(r.name for r in robots[:5])}). "
+                              "Запустите робота — задача начнётся сама.", True)
+    need = set(job.required_tags or [])
+    able = [r for r in online if need <= set(r.tags or [])]
+    if not able:
+        best = min(online, key=lambda r: len(need - set(r.tags or [])))
+        missing = sorted(need - set(best.tags or []))
+        if missing == ["desktop"] and any(t.startswith("desktop=") for t in best.tags or []):
+            return out("desktop", f"Роботу «{best.name}» недоступен рабочий стол: экран заблокирован или сеанс отключён. "
+                                  "Разблокируйте компьютер робота.", tags=missing)
+        return out("tags", f"Ни у одного робота в сети нет всех нужных меток. Роботу «{best.name}» не хватает: "
+                           f"{', '.join(missing)}. Добавьте метку роботу (--tags) или уберите её при запуске.", tags=missing)
+    free = [r for r in able if not r.current_job_id]
+    if not free:
+        ahead = sum(1 for j in db.execute(select(Job).where(Job.status == "queued", Job.id < job.id)).scalars()
+                    if not j.robot_name or j.robot_name in {r.name for r in able})
+        return out("busy", f"Подходящие роботы заняты: {', '.join(f'{r.name} — запуск #{r.current_job_id}' for r in able[:3])}."
+                           + (f" Перед этим запуском в очереди: {ahead}." if ahead else "") + " Начнётся, как только робот освободится.")
+    return out("soon", f"Робот «{free[0].name}» свободен и заберёт задачу в течение нескольких секунд.")
 
 
 def claim_job(db: Session, robot: Robot) -> Optional[Job]:

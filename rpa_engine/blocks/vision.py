@@ -23,7 +23,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..context import Context
-from ..registry import Output, Param, block
+from ..registry import DIRECTIONS, MOUSE_BUTTON, Output, Param, block
 
 P = Dict[str, Any]
 CAT = "Vision · Citrix"
@@ -272,6 +272,43 @@ def mouse_click(x: float, y: float, button: str = "left", clicks: int = 1) -> No
     pyautogui.click(x=x, y=y, button=button or "left", clicks=clicks, interval=0.08)
 
 
+def mouse_move(x: float, y: float) -> None:
+    ensure_dpi_aware()
+    pyautogui = _need("pyautogui", "pyautogui")
+    pyautogui.FAILSAFE = False
+    # последний шаг — маленьким движением: меню по наведению не замечают мышь, которая «телепортировалась»
+    pyautogui.moveTo(x - 2, y - 2)
+    pyautogui.moveTo(x, y, duration=0.15)
+
+
+def mouse_wheel(direction: str = "down", amount: int = 5) -> None:
+    """Колесо мыши там, где она стоит. Один щелчок — один шаг колеса (в Windows это 120 единиц)."""
+    pyautogui = _need("pyautogui", "pyautogui")
+    pyautogui.FAILSAFE = False
+    amount = max(1, min(1000, abs(int(amount))))
+    if direction not in DIRECTIONS:
+        raise ValueError(f"направление: {', '.join(DIRECTIONS)}")
+    if direction in ("left", "right") and platform.system() == "Windows":
+        _windows_hwheel(amount if direction == "right" else -amount)
+        return
+    unit = 120 if platform.system() == "Windows" else 1
+    for _ in range(amount):  # по одному шагу: большую прокрутку одним событием часть программ пропускает
+        if direction in ("down", "up"):
+            pyautogui.scroll(unit if direction == "up" else -unit)
+        else:
+            pyautogui.hscroll(1 if direction == "right" else -1)
+        time.sleep(0.02)
+
+
+def _windows_hwheel(steps: int) -> None:
+    """Горизонтальное колесо: pyautogui в Windows вместо него крутит вертикальное."""
+    import ctypes
+
+    for _ in range(abs(steps)):
+        ctypes.windll.user32.mouse_event(0x01000, 0, 0, ctypes.c_ulong(120 if steps > 0 else -120 & 0xFFFFFFFF), 0)
+        time.sleep(0.02)
+
+
 def type_text(text: str, method: str = "keys") -> None:
     pyautogui = _need("pyautogui", "pyautogui")
     if method == "clipboard" or any(ord(c) > 127 for c in text):
@@ -330,7 +367,7 @@ def find_image(ctx: Context, p: P) -> str:
 @block(
     "vision.click_image", "Клик по картинке", CAT,
     params=[IMAGE, REGION, CONFIDENCE, TIMEOUT,
-            Param("button", "Кнопка мыши", "select", default="left", options=["left", "right", "middle"]),
+            MOUSE_BUTTON,
             Param("clicks", "Кликов", "number", default=1),
             Param("offset", "Смещение x,y", help="От центра образца, например 120,0 — поле правее подписи")],
 )
@@ -338,12 +375,16 @@ def click_image(ctx: Context, p: P) -> None:
     _click_target(ctx, p, p["button"], int(p["clicks"] or 1))
 
 
-def _click_target(ctx: Context, p: P, button: str = "left", clicks: int = 1) -> None:
+def _find_target(ctx: Context, p: P) -> Dict[str, Any]:
     _shot_on_error(ctx)
     hit = _wait(ctx, float(p["timeout"] or 10), lambda: locate(p["image"], p["region"], float(p["confidence"] or 0.85)))
-    label = image_label(p["image"])
     if not hit:
-        raise RuntimeError(f"Не найдено на экране: {label}")
+        raise RuntimeError(f"Не найдено на экране: {image_label(p['image'])}")
+    return hit
+
+
+def _click_target(ctx: Context, p: P, button: str = "left", clicks: int = 1) -> None:
+    hit, label = _find_target(ctx, p), image_label(p["image"])
     dx, dy = (v * hit["ratio"] for v in parse_offset(p["offset"]))
     mouse_click(hit["center_x"] + dx, hit["center_y"] + dy, button, clicks)
     ctx.log(f"Клик: {label} ({hit['center_x'] + dx:.0f}, {hit['center_y'] + dy:.0f}), совпадение {hit['score']}")
@@ -354,6 +395,45 @@ def parse_offset(raw: Any) -> Tuple[float, float]:
         return 0.0, 0.0
     parts = [float(v) for v in str(raw).replace(";", ",").split(",")]
     return (parts + [0.0, 0.0])[0], (parts + [0.0, 0.0])[1]
+
+
+@block(
+    "vision.hover", "Навести на картинку", CAT,
+    params=[IMAGE, REGION, CONFIDENCE, TIMEOUT, Param("offset", "Смещение x,y", help="От центра образца")],
+    description="Находит образец на экране и наводит на него мышь: меню и подсказки в Citrix и RDP.",
+)
+def hover_image(ctx: Context, p: P) -> None:
+    hit = _find_target(ctx, p)
+    dx, dy = (v * hit["ratio"] for v in parse_offset(p["offset"]))
+    mouse_move(hit["center_x"] + dx, hit["center_y"] + dy)
+
+
+@block(
+    "vision.scroll", "Прокрутить экран", CAT,
+    params=[Param("direction", "Куда", "select", default="down", options=list(DIRECTIONS), labels=DIRECTIONS),
+            Param("amount", "Щелчков колеса", "number", default=5),
+            Param("point", "Где", help="x,y — над чем крутить; пусто — там, где сейчас мышь"),
+            Param("image", "Крутить, пока не появится образец", picker="image", help="Необязательно. Образец с экрана или путь к PNG"),
+            Param("times", "Не больше раз", "number", default=30, help="Если ищем образец"), REGION, CONFIDENCE],
+    description="Прокрутка (скролл) колесом мыши в Citrix, RDP и любых программах. Может сама остановиться, когда "
+                "на экране появится нужное.",
+)
+def scroll(ctx: Context, p: P) -> None:
+    if p["point"]:
+        mouse_move(*parse_offset(p["point"]))
+    direction, amount = p["direction"] or "down", int(p["amount"] or 5)
+    if not p["image"]:
+        mouse_wheel(direction, amount)
+        return
+    _shot_on_error(ctx)
+    for i in range(max(1, int(p["times"] or 30)) + 1):
+        ctx.check_cancel()
+        if locate(p["image"], p["region"], float(p["confidence"] or 0.85)):
+            ctx.log(f"Образец появился, прокруток: {i}")
+            return
+        mouse_wheel(direction, amount)
+        time.sleep(0.5)  # удалённая сессия перерисовывается с задержкой
+    raise RuntimeError(f"Прокрутили {int(p['times'] or 30)} раз, но на экране нет: {image_label(p['image'])}")
 
 
 @block(
@@ -409,7 +489,7 @@ def ocr(ctx: Context, p: P) -> None:
     params=[Param("text", "Текст на экране", required=True, picker="text"), REGION, LANG, TIMEOUT,
             Param("occurrence", "Какое вхождение (с 0)", "number", default=0),
             Param("offset", "Смещение x,y"),
-            Param("button", "Кнопка мыши", "select", default="left", options=["left", "right", "middle"]),
+            MOUSE_BUTTON,
             Param("clicks", "Кликов", "number", default=1)],
     description="Находит надпись через OCR и кликает по ней (или со смещением — в поле рядом с подписью).",
 )
@@ -439,7 +519,7 @@ def wait_text(ctx: Context, p: P) -> str:
 @block(
     "vision.click", "Клик по координатам", CAT,
     params=[Param("x", "X", "number", required=True), Param("y", "Y", "number", required=True),
-            Param("button", "Кнопка мыши", "select", default="left", options=["left", "right", "middle"]),
+            MOUSE_BUTTON,
             Param("clicks", "Кликов", "number", default=1)],
 )
 def click_xy(ctx: Context, p: P) -> None:

@@ -21,7 +21,7 @@ EXTERNAL_PREFIXES = (
     "web.", "desktop.", "vision.", "http.", "onec.", "email.", "notify.", "yandex.", "yadisk.", "s3.",
     "db.", "ai.", "queue.", "process.", "ocr.", "human.", "crypto.", "kontur.", "spark.", "smev.",
 )
-EXTERNAL_TYPES = {"bank.cbr_rates", "bank.cbr_key_rate", "bank.egrul"}
+EXTERNAL_TYPES = {"bank.cbr_rates", "bank.cbr_key_rate", "bank.egrul", "date.wait_until"}
 FILE_MUTATING = {
     "files.create_folder", "files.copy", "files.move", "files.delete", "files.write_text", "files.write_csv",
     "excel.save", "docs.word_fill", "bank.write_1c",

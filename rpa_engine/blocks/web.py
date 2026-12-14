@@ -11,7 +11,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 from ..context import Context
-from ..registry import Output, Param, block
+from ..registry import DIRECTIONS, MOUSE_BUTTON, Output, Param, block
 
 P = Dict[str, Any]
 CAT = "Web"
@@ -151,12 +151,93 @@ def goto(ctx: Context, p: P) -> None:
 
 
 @block("web.click", "Клик", CAT,
-       params=[SELECTOR, Param("double", "Двойной клик", "boolean", default=False), TIMEOUT])
+       params=[SELECTOR, MOUSE_BUTTON, Param("double", "Двойной клик", "boolean", default=False), TIMEOUT])
 def click(ctx: Context, p: P) -> None:
     def do(sel: str, ms: float) -> None:
         loc = find(_page(ctx), sel).first
-        loc.dblclick(timeout=ms) if p["double"] else loc.click(timeout=ms)
+        button = p["button"] or "left"
+        loc.dblclick(button=button, timeout=ms) if p["double"] else loc.click(button=button, timeout=ms)
     _act(ctx, p, "click", do)
+
+
+@block("web.hover", "Навести мышь", CAT, params=[SELECTOR, TIMEOUT],
+       description="Чтобы открылось меню или подсказка, которые появляются при наведении.")
+def hover(ctx: Context, p: P) -> None:
+    _act(ctx, p, "hover", lambda sel, ms: find(_page(ctx), sel).first.hover(timeout=ms))
+
+
+# Прокручиваем сам элемент, если в нём есть что прокручивать, иначе — ближайший прокручиваемый блок вокруг него.
+_SCROLL_JS = """(el, a) => {
+  const root = document.scrollingElement || document.documentElement;
+  const horizontal = a.mode === 'left' || a.mode === 'right';
+  const can = (e) => { if (e === root) return true;
+    const s = getComputedStyle(e), o = horizontal ? s.overflowX : s.overflowY;
+    return /(auto|scroll|overlay)/.test(o) && (horizontal ? e.scrollWidth > e.clientWidth : e.scrollHeight > e.clientHeight); };
+  let box = el || root;
+  while (box && !can(box)) box = box.parentElement;
+  box = box || root;
+  const page = box === root;
+  const h = page ? window.innerHeight : box.clientHeight, w = page ? window.innerWidth : box.clientWidth;
+  const step = a.amount || Math.round((horizontal ? w : h) * 0.8);
+  const go = (o) => box.scrollTo(Object.assign({behavior: 'instant'}, o));
+  if (a.mode === 'top') go({top: 0});
+  else if (a.mode === 'bottom') go({top: box.scrollHeight});
+  else go({top: box.scrollTop + (a.mode === 'down' ? step : a.mode === 'up' ? -step : 0),
+           left: box.scrollLeft + (a.mode === 'right' ? step : a.mode === 'left' ? -step : 0)});
+  return {height: box.scrollHeight, top: box.scrollTop};
+}"""
+
+
+@block("web.scroll", "Прокрутить", CAT,
+       params=[Param("mode", "Куда", "select", default="down", options=["down", "up", "bottom", "top", "element", "load_all", "right", "left"],
+                     labels={**DIRECTIONS, "bottom": "в самый низ", "top": "в самый верх", "element": "до элемента",
+                             "load_all": "вниз, пока подгружаются данные"}),
+               Param("selector", "Селектор", picker="element",
+                     help="Для «до элемента» — сам элемент. Иначе — список или окно с прокруткой; пусто — вся страница"),
+               Param("amount", "На сколько, пикселей", "number", help="Пусто — почти на целый экран"),
+               Param("times", "Сколько раз", "number", help="Пусто — один раз; для «пока подгружаются данные» — не больше 50 подгрузок"),
+               TIMEOUT],
+       description="Прокрутка (скролл) страницы или списка внутри неё, в том числе бесконечной ленты.")
+def scroll(ctx: Context, p: P) -> None:
+    page, mode = _page(ctx), p["mode"] or "down"
+    if mode == "element":
+        if not p["selector"]:
+            raise ValueError("укажите селектор элемента, до которого прокрутить")
+        _act(ctx, p, "scroll", lambda sel, ms: find(page, sel).first.scroll_into_view_if_needed(timeout=ms))
+        return
+    if p["selector"]:
+        box = _act(ctx, p, "scroll", lambda sel, ms: (find(page, sel).first.wait_for(state="attached", timeout=ms), sel)[1])
+
+    def step(where: str) -> Dict[str, Any]:
+        args = {"mode": where, "amount": float(p["amount"] or 0)}
+        if p["selector"]:
+            return find(page, box).first.evaluate(_SCROLL_JS, args)
+        return page.evaluate(f"(a) => ({_SCROLL_JS})(null, a)", args)
+
+    times = max(1, int(p["times"] or 1))
+    if mode != "load_all":
+        for i in range(times):
+            ctx.check_cancel()
+            if i:
+                page.wait_for_timeout(150)
+            step(mode)
+        return
+    limit = int(p["times"] or 50)
+    height = step("bottom")["height"]
+    for i in range(limit):
+        waited = 0
+        while waited < 3000:  # новые данные приходят не сразу: ждём до 3 секунд
+            ctx.check_cancel()
+            page.wait_for_timeout(250)
+            waited += 250
+            new = step("bottom")["height"]
+            if new > height:
+                height = new
+                break
+        else:
+            ctx.log(f"Прокручено до конца, подгрузок: {i}")
+            return
+    ctx.log(f"Остановились после {limit} подгрузок — данные могли загрузиться не все", "warning")
 
 
 @block("web.fill", "Ввести текст", CAT,

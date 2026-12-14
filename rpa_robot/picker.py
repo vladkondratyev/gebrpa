@@ -26,10 +26,12 @@ IDLE_SECONDS = 180  # после выбора ждём «Проверить» и
 
 # Один и тот же шаг в двух видах: по элементу окна и по картинке.
 TO_VISION = {"desktop.click": "vision.click_image", "desktop.set_text": "vision.fill", "desktop.wait": "vision.wait_image",
-             "desktop.exists": "vision.find_image", "desktop.get_text": "vision.ocr"}
+             "desktop.exists": "vision.find_image", "desktop.get_text": "vision.ocr", "desktop.hover": "vision.hover",
+             "desktop.scroll": "vision.scroll"}
 TO_DESKTOP = {"vision.click_image": "desktop.click", "vision.click_text": "desktop.click", "vision.click": "desktop.click",
               "vision.fill": "desktop.set_text", "vision.wait_image": "desktop.wait", "vision.wait_text": "desktop.wait",
-              "vision.find_image": "desktop.exists", "vision.ocr": "desktop.get_text"}
+              "vision.find_image": "desktop.exists", "vision.ocr": "desktop.get_text", "vision.hover": "desktop.hover",
+              "vision.scroll": "desktop.scroll"}
 
 
 ROLE_TITLE = {"button": "кнопка", "edit": "поле ввода", "text": "надпись", "checkbox": "флажок", "radio": "переключатель",
@@ -67,7 +69,7 @@ def image_result(img: Any, box: visual.Box, scale: float, origin: Tuple[int, int
     dx, dy = (round(v / scale) for v in a["offset"])
     note = {"label": "по подписи рядом с полем", "self": "по виду элемента",
             "area": "элемент вместе с соседними: сам по себе он встречается несколько раз"}[a["kind"]]
-    has_offset = to in ("vision.click_image", "vision.fill")
+    has_offset = to in ("vision.click_image", "vision.fill", "vision.hover")
     if a["count"] != 1:
         note = "пустая область: робот её не найдёт, выделите рамкой побольше" if a["count"] == 0 else \
             f"на экране {a['count']}+ таких мест, робот возьмёт самое похожее; выделите рамкой побольше"

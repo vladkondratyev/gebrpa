@@ -21,6 +21,7 @@ PARAM_KINDS = {
     "select",    # выбор из options
     "variable",  # имя переменной, куда записать результат
     "secret",    # имя секрета из хранилища (значение подставляется на роботе)
+    "lines",     # по одному значению в строке; {{ выражения }} подставляет сам блок — типы значений сохраняются
 }
 
 
@@ -34,6 +35,8 @@ class Param:
     options: Optional[List[str]] = None
     help: str = ""
     picker: str = ""  # кнопка «Указать на экране»: element — элемент окна, image — образец, text — надпись, region — область
+    labels: Optional[Dict[str, str]] = None  # понятные подписи вариантов options: {"left": "левая"}
+    suggest: Optional[List[str]] = None  # подсказки для текстового поля (можно ввести и своё)
 
     def __post_init__(self) -> None:
         if self.kind not in PARAM_KINDS:
@@ -44,6 +47,12 @@ class Param:
 class Output:
     name: str
     label: str = ""
+
+
+# Общие параметры мыши: одинаковы в блоках Web, Desktop и Vision.
+MOUSE_BUTTON = Param("button", "Кнопка мыши", "select", default="left", options=["left", "right", "middle"],
+                     labels={"left": "левая", "right": "правая", "middle": "средняя"})
+DIRECTIONS = {"down": "вниз", "up": "вверх", "right": "вправо", "left": "влево"}
 
 
 @dataclass
@@ -123,7 +132,7 @@ def _ensure_loaded() -> None:
         return
     _loaded = True
     from .blocks import (  # noqa: F401
-        ai, bank, bank_ru, core, data, desktop, docs, edo, email_, excel, files, http, human, max_, notify, ocr_docs,
+        ai, bank, bank_ru, core, data, values, dates, desktop, docs, edo, email_, excel, files, http, human, max_, notify, ocr_docs,
         orchestration, storage, vision, web, yandex,
     )
 

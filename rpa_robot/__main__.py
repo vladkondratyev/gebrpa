@@ -140,6 +140,7 @@ def main() -> int:
             print("  " * it["depth"] + it["selector"])
         return 0
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # опрос очереди раз в 3 секунды забивал окно робота
 
     if args.cmd == "agent":
         tags = [t.strip() for t in args.tags.split(",") if t.strip()]

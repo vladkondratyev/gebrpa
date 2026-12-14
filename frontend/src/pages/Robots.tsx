@@ -1,5 +1,5 @@
 import { api, fmtTime, Robot } from "../api";
-import { usePolling } from "../components";
+import { ConnectRobot, usePolling } from "../components";
 
 const DESKTOP_LABEL: Record<string, string> = { locked: "заблокирован", disconnected: "сессия отключена", none: "нет сессии" };
 const DESKTOP_HINT: Record<string, string> = {
@@ -10,7 +10,6 @@ const DESKTOP_HINT: Record<string, string> = {
 
 export default function Robots() {
   const { data, error, reload } = usePolling(() => api<Robot[]>("/api/robots"), 5000);
-  const server = window.location.origin.replace(":5173", ":8000");
 
   const remove = async (r: Robot) => {
     if (!confirm(`Удалить робота «${r.name}» из списка? Если агент запущен, он зарегистрируется снова.`)) return;
@@ -70,10 +69,11 @@ export default function Robots() {
       )}
       <section className="help">
         <h3>Подключить робота</h3>
-        <p className="muted">На машине робота (Windows, Linux или macOS) с установленным Python 3.9+:</p>
-        <pre className="json">{`pip install -r requirements.txt
-python -m playwright install chromium
-python -m rpa_robot agent --server ${server} --name robot-01 --tags web,excel --token <RPA_TOKEN>`}</pre>
+        <p className="muted">
+          Этот сервер хранит процессы, расписания и журналы, а выполняет их робот — программа на компьютере, где нужно
+          работать с сайтами, окнами и файлами. Роботов может быть сколько угодно.
+        </p>
+        <ConnectRobot />
         <p className="muted small">
           Метка <code>os=windows</code> / <code>os=linux</code> / <code>os=macos</code> добавляется автоматически. Задача достанется роботу, у
           которого есть все требуемые метки.

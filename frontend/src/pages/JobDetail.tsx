@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ArtifactInfo, can, duration, fetchBlob, fmtTime, Job, LogLine, Me } from "../api";
-import { StatusBadge } from "../components";
+import { ConnectRobot, StatusBadge } from "../components";
 
 const ACTIVE = ["queued", "running"];
 
@@ -123,6 +123,15 @@ export default function JobDetail({ jobId, me }: { jobId: number; me?: Me | null
         <div className="card"><div className="muted small">Начат</div>{fmtTime(job.started_at)}</div>
         <div className="card"><div className="muted small">Длительность</div>{duration(job.started_at, job.finished_at)}</div>
       </div>
+
+      {job.waiting && (
+        <div className={job.waiting.code === "busy" || job.waiting.code === "soon" ? "info-box" : "warn-box"}>
+          <strong>Почему запуск ждёт</strong>
+          <p>{job.waiting.text}</p>
+          {job.waiting.need_robot && <ConnectRobot tags={job.required_tags} />}
+          {job.waiting.code === "tags" && <a href="#/robots">Посмотреть роботов и их метки</a>}
+        </div>
+      )}
 
       {job.error && (
         <div className="error-box">

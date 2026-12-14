@@ -28,6 +28,7 @@ services:
     command: ["--server", "http://orchestrator:8000", "--name", "docker-robot-1", "--tags", "web,ocr"]
     environment:
       RPA_TOKEN: ${RPA_TOKEN}
+      TZ: ${TZ:-Europe/Moscow}   # часы робота: блоки «Дата и время», now() и today()
     depends_on: [orchestrator]
     restart: unless-stopped
 

@@ -33,11 +33,11 @@ CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # без похожих 0/O, 
 MAX_BAD_CODES = 20  # в минуту на весь сервер
 # Что выбор элемента вправе положить в процесс: агент присылает данные с чужой машины.
 PARAMS = {"desktop.click": {"selector"}, "desktop.set_text": {"selector"}, "desktop.get_text": {"selector"},
-          "desktop.wait": {"selector"}, "desktop.exists": {"selector"},
+          "desktop.wait": {"selector"}, "desktop.exists": {"selector"}, "desktop.hover": {"selector"}, "desktop.scroll": {"selector"},
           "vision.click_image": {"image", "offset"}, "vision.fill": {"image", "offset"}, "vision.wait_image": {"image"},
           "vision.find_image": {"image"}, "vision.click_text": {"text", "offset"}, "vision.wait_text": {"text"},
-          "vision.ocr": {"region"},
-          **{f"web.{b}": {"selector"} for b in ("click", "fill", "press", "select", "get_text", "get_value", "get_attribute",
+          "vision.ocr": {"region"}, "vision.hover": {"image", "offset"}, "vision.scroll": {"image"},
+          **{f"web.{b}": {"selector"} for b in ("click", "hover", "scroll", "fill", "press", "select", "get_text", "get_value", "get_attribute",
                                                 "wait", "exists", "extract_table", "download", "upload")}}
 MIN_ROBOT = (0, 12)
 

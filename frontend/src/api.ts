@@ -1,12 +1,14 @@
 export type ParamDef = {
   name: string;
   label: string;
-  kind: "string" | "text" | "code" | "expression" | "number" | "boolean" | "select" | "variable" | "secret";
+  kind: "string" | "text" | "code" | "expression" | "number" | "boolean" | "select" | "variable" | "secret" | "lines";
   required: boolean;
   default: unknown;
   options: string[] | null;
   help: string;
   picker?: "" | "element" | "image" | "text" | "region";
+  labels?: Record<string, string> | null;
+  suggest?: string[] | null;
 };
 
 export type BlockDef = {
@@ -66,6 +68,7 @@ export type Job = {
   robot_name: string | null;
   executed_by: string | null;
   source: string;
+  waiting?: { code: string; text: string; need_robot: boolean; tags?: string[] } | null;
   cancel_requested: boolean;
   created_at: string;
   started_at: string | null;
