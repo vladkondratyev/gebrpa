@@ -7,7 +7,10 @@ command -v "$PY" >/dev/null || { echo "Нужен Python 3.9 или новее: 
 [ -x .venv/bin/python ] || "$PY" -m venv .venv
 if ! cmp -s requirements.txt .venv/gebrpa-requirements.txt; then
   echo "Устанавливаю зависимости — это нужно один раз, займёт несколько минут…"
-  .venv/bin/python -m pip install -q -r requirements.txt pyautogui pyperclip
+  .venv/bin/python -m pip install -q --upgrade pip || true  # старый pip не находит готовые пакеты и пытается собирать их сам
+  .venv/bin/python -m pip install -q -r requirements.txt
+  .venv/bin/python -m pip install -q pyautogui pyperclip ||
+    echo "Мышь и клавиатура для блоков Desktop и Vision не установились; сайты, Excel, почта и остальное работают."
   .venv/bin/python -m playwright install chromium
   cp requirements.txt .venv/gebrpa-requirements.txt
 fi

@@ -14,7 +14,9 @@ if not exist .venv\Scripts\python.exe (
 :deps
 fc /b requirements.txt .venv\gebrpa-requirements.txt >nul 2>nul && goto run
 echo Installing, first run only / Устанавливаю зависимости, это нужно один раз...
-.venv\Scripts\python.exe -m pip install -q -r requirements.txt pywinauto pyautogui pyperclip || goto failed
+.venv\Scripts\python.exe -m pip install -q --upgrade pip
+.venv\Scripts\python.exe -m pip install -q -r requirements.txt || goto failed
+.venv\Scripts\python.exe -m pip install -q pywinauto pyautogui pyperclip || echo Desktop and Vision blocks are unavailable: pywinauto or pyautogui not installed
 .venv\Scripts\python.exe -m playwright install chromium || echo Chromium not installed, Microsoft Edge will be used
 copy /y requirements.txt .venv\gebrpa-requirements.txt >nul
 :run
