@@ -88,7 +88,7 @@ function run(argv) {
         if (![s(() => el.name()), s(() => el.description()), s(() => el.title())].some(n => n && re.test(n))) continue;
       }
       if (q.value !== undefined && s(() => el.value()) !== q.value) continue;
-      matches.push([el, null]);
+      matches.push([el, w]);
       if (matches.length > q.index && q.action !== 'count') break;
     }
     if (matches.length > q.index) break;
@@ -106,10 +106,13 @@ function run(argv) {
     try { el.focused = true; } catch (e) {}
   } else if (q.action === 'rect' || q.action === 'reveal') {
     try { el.actions.byName('AXScrollToVisible').perform(); } catch (e) {}
+    const ep = el.position(), ez = el.size(), wp = matches[q.index][1].position(), wz = matches[q.index][1].size();
+    const cx = ep[0] + ez[0] / 2, cy = ep[1] + ez[1] / 2;
+    if (cx < wp[0] || cy < wp[1] || cx > wp[0] + wz[0] || cy > wp[1] + wz[1])
+      throw new Error('Элемент есть в окне, но прокрутить до него не удалось');
     if (q.action === 'rect') {
       try { proc.frontmost = true; } catch (e) {}
-      const p = el.position(), z = el.size();
-      i.rect = [p[0], p[1], p[0] + z[0], p[1] + z[1]];
+      i.rect = [ep[0], ep[1], ep[0] + ez[0], ep[1] + ez[1]];
     }
   }
   return JSON.stringify({found: true, element: i});
@@ -267,12 +270,44 @@ def _uia_one(sel: Dict[str, str]) -> Any:
     return found[idx] if len(found) > idx else None
 
 
-def _reveal(el: Any) -> None:
-    """Прокрутить список так, чтобы элемент стал виден (если программа это умеет)."""
+def _on_screen(el: Any) -> bool:
+    try:
+        r = el.element_info.rectangle
+        return bool(el.is_visible()) and r.right > r.left and r.bottom > r.top
+    except Exception:
+        return False
+
+
+def _reveal(el: Any) -> bool:
+    """Прокручивает список так, чтобы элемент стал виден; True — виден. Сначала просим саму программу,
+    а если она не умеет (обычные списки WinForms, Delphi) — крутим колесом в нужную сторону."""
+    if _on_screen(el):
+        return True
     try:
         el.iface_scroll_item.ScrollIntoView()
+        time.sleep(0.2)
     except Exception:
         pass
+    if _on_screen(el):
+        return True
+    try:
+        box = el.parent()
+        rows = box.children()
+        target = next(i for i, x in enumerate(rows) if x == el)
+        shown = next(i for i, x in enumerate(rows) if _on_screen(x))
+        r = box.element_info.rectangle
+    except Exception:  # соседей не видно — непонятно, куда крутить
+        return False
+    from . import vision
+
+    _bring_to_front(box)
+    vision.mouse_move((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    for _ in range(min(400, abs(target - shown) + 5)):
+        vision.mouse_wheel("down" if target > shown else "up", 1)
+        time.sleep(0.03)
+        if _on_screen(el):
+            return True
+    return False
 
 
 def _bring_to_front(el: Any) -> None:
@@ -322,12 +357,17 @@ def find(sel_text: str, action: str = "find", text: str = "", mouse: Optional[Di
             except Exception:
                 el.click_input()
         elif action in MOUSE_ACTIONS:
-            _reveal(el)
+            visible = _reveal(el)
             _bring_to_front(el)
+            if not visible:  # часть программ ошибочно называет видимое скрытым — верим координатам внутри окна
+                r, w = el.element_info.rectangle, el.top_level_parent().element_info.rectangle
+                if not (w.left <= (r.left + r.right) / 2 < w.right and w.top <= (r.top + r.bottom) / 2 < w.bottom):
+                    raise RuntimeError("Элемент есть в окне, но не виден: не удалось до него прокрутить")
             r = el.element_info.rectangle
             _mouse_at((r.left, r.top, r.right, r.bottom), action, mouse or {})
         elif action == "reveal":
-            _reveal(el)
+            if not _reveal(el):
+                raise RuntimeError("Элемент есть в окне, но прокрутить до него не удалось")
         elif action == "set":
             try:
                 el.set_edit_text(text)

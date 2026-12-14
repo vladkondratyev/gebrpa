@@ -319,6 +319,8 @@ $f.Controls.AddRange(@($t, $b, $l)); [void]$f.ShowDialog()
         call("desktop.scroll", selector=win + "name=Row 150", mode="element")
         time.sleep(0.5)
         assert 130 < first_visible() <= 150
+        call("desktop.click", selector=win + "name=Row 3", button="right")  # до строки выше по списку — тоже сам
+        assert first_visible() <= 3
     finally:
         proc.kill()
 
