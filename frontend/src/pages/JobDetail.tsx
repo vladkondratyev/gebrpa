@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { api, ArtifactInfo, can, duration, fetchBlob, fmtTime, Job, LogLine, Me } from "../api";
-import { ConnectRobot, StatusBadge } from "../components";
+import { api, ArtifactInfo, can, duration, fetchBlob, fmtMs, fmtTime, Job, LogLine, Me, SOURCE_LABEL } from "../api";
+import { navigate } from "../App";
+import { ConnectRobot, showValue, StatusBadge } from "../components";
+import { Icon } from "../icons";
 
 const ACTIVE = ["queued", "running"];
 
@@ -95,11 +97,24 @@ export default function JobDetail({ jobId, me }: { jobId: number; me?: Me | null
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
   }, [logs]);
 
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const retry = async () => {
+    setRetrying(true);
+    setRetryError(null);
+    try { navigate(`/jobs/${(await api<Job>(`/api/jobs/${jobId}/retry`, { method: "POST" })).id}`); }
+    catch (e) { setRetryError((e as Error).message); setRetrying(false); }
+  };
   const cancel = async () => setJob(await api<Job>(`/api/jobs/${jobId}/cancel`, { method: "POST" }));
 
   if (error) return <div className="page"><div className="error-box">{error}</div></div>;
   if (!job) return <div className="page muted">Загрузка…</div>;
 
+  const nodeName = (id: string | null) => (id ? job.nodes?.[id] || id : "");
+  const shots = artifacts.filter((a) => a.node_id && a.node_id === job.failed_node && a.content_type.startsWith("image/"));
+  const errorShot = job.status === "failed" ? shots[shots.length - 1] : undefined;
+  const files = artifacts.filter((a) => !a.content_type.startsWith("video/") && a !== errorShot);
+  const hasData = Object.keys(job.inputs || {}).length + Object.keys(job.outputs || {}).length > 0;
   const visible = showDebug ? logs : logs.filter((l) => l.level !== "debug");
 
   return (
@@ -115,9 +130,16 @@ export default function JobDetail({ jobId, me }: { jobId: number; me?: Me | null
             {job.cancel_requested ? "Останавливается…" : "Остановить"}
           </button>
         )}
+        {job.can_retry && (
+          <button className="secondary" onClick={retry} disabled={retrying} title="Новый запуск с теми же входными данными, метками и роботом — на текущей версии процесса">
+            <Icon name="repeat" /> Повторить
+          </button>
+        )}
       </header>
 
+      {retryError && <div className="error-box">Не удалось повторить: {retryError}</div>}
       <div className="cards">
+        <div className="card"><div className="muted small">Запущен</div>{SOURCE_LABEL[job.source] || job.source}{job.started_by && job.source !== "schedule" ? <span className="muted"> · {job.started_by}</span> : null}</div>
         <div className="card"><div className="muted small">Робот</div>{job.executed_by || "—"}</div>
         <div className="card"><div className="muted small">Создан</div>{fmtTime(job.created_at)}</div>
         <div className="card"><div className="muted small">Начат</div>{fmtTime(job.started_at)}</div>
@@ -134,8 +156,9 @@ export default function JobDetail({ jobId, me }: { jobId: number; me?: Me | null
       )}
 
       {job.error && (
-        <div className="error-box">
-          <strong>Ошибка</strong>
+        <div className={`error-box ${errorShot ? "with-shot" : ""}`}>
+          <div>
+          <strong>Ошибка{job.failed_node ? ` в блоке «${nodeName(job.failed_node)}»` : ""}</strong>
           {job.failed_node && job.process_id && (
             <a className="link small" href={`#/designer/${job.process_id}?node=${encodeURIComponent(job.failed_node)}`}>
               {" "}показать блок в дизайнере
@@ -143,19 +166,24 @@ export default function JobDetail({ jobId, me }: { jobId: number; me?: Me | null
           )}
           <pre>{job.error}</pre>
           {job.status === "failed" && <ExplainPanel job={job} me={me ?? null} />}
+          </div>
+          {errorShot && <ArtifactThumb a={errorShot} caption="Экран в момент ошибки" />}
         </div>
       )}
 
-      <div className="grid2">
+      {job.path && job.path.length > 0 && (
         <section>
-          <h3>Входные данные</h3>
-          <pre className="json">{JSON.stringify(job.inputs, null, 2)}</pre>
+          <h3>Путь по блокам</h3>
+          <RunPath job={job} nodeName={nodeName} />
         </section>
-        <section>
-          <h3>Результат</h3>
-          <pre className="json">{JSON.stringify(job.outputs, null, 2)}</pre>
-        </section>
-      </div>
+      )}
+
+      {hasData && (
+        <div className="grid2">
+          <Values title="Входные данные" data={job.inputs} />
+          <Values title="Результат" data={job.outputs} />
+        </div>
+      )}
 
       {fixes.length > 0 && (
         <section>
@@ -165,7 +193,7 @@ export default function JobDetail({ jobId, me }: { jobId: number; me?: Me | null
             <tbody>
               {fixes.map((f) => (
                 <tr key={f.id}>
-                  <td>{job?.process_id ? <a href={`#/designer/${job.process_id}?node=${f.node_id}`}>{f.node_id}</a> : f.node_id}</td>
+                  <td>{job?.process_id ? <a href={`#/designer/${job.process_id}?node=${f.node_id}`}>{nodeName(f.node_id)}</a> : nodeName(f.node_id)}</td>
                   <td className="code small"><s>{f.old}</s> → {f.new}</td>
                   <td className="small">{f.reason}</td>
                   <td className="small">{({ new: "ожидает", applied: "применено", dismissed: "отклонено" } as Record<string, string>)[f.status]}</td>
@@ -185,11 +213,11 @@ export default function JobDetail({ jobId, me }: { jobId: number; me?: Me | null
         </section>
       )}
 
-      {artifacts.some((a) => !a.content_type.startsWith("video/")) && (
+      {files.length > 0 && (
         <section>
           <h3>Скриншоты и файлы</h3>
           <div className="artifacts">
-            {artifacts.filter((a) => !a.content_type.startsWith("video/")).map((a) => <ArtifactThumb key={a.id} a={a} />)}
+            {files.map((a) => <ArtifactThumb key={a.id} a={a} node={nodeName(a.node_id)} />)}
           </div>
         </section>
       )}
@@ -207,13 +235,65 @@ export default function JobDetail({ jobId, me }: { jobId: number; me?: Me | null
           {visible.map((l) => (
             <div key={l.id} className={`log-line lvl-${l.level}`}>
               <span className="log-ts">{new Date(l.ts).toLocaleTimeString("ru-RU")}</span>
-              <span className="log-node">{l.node_id || ""}</span>
+              <span className="log-node" title={l.node_id || ""}>{nodeName(l.node_id)}</span>
               <span className="log-msg">{l.message}</span>
             </div>
           ))}
         </div>
       </section>
     </div>
+  );
+}
+
+/** Пройденные блоки по порядку: сколько раз, сколько времени, чем кончилось. */
+function RunPath({ job, nodeName }: { job: Job; nodeName: (id: string | null) => string }) {
+  const [all, setAll] = useState(false);
+  const path = job.path || [];
+  const max = Math.max(1, ...path.map((p) => p.ms));
+  const LIMIT = 30;
+  const shown = all ? path : path.filter((p, i) => i < LIMIT || p.node === job.failed_node);
+  return (
+    <div className="run-path">
+      {shown.map((p) => {
+        const failed = p.status === "error" && p.node === job.failed_node;
+        const kind = failed ? "failed" : p.status === "cancelled" ? "cancelled" : p.errors ? "handled" : "ok";
+        const hint = { failed: "Сбой", cancelled: "Остановлен на этом блоке", handled: "Были сбои — сработала ветка «ошибка» или повтор", ok: "Выполнен" }[kind];
+        return (
+          <div key={p.node} className={`run-step ${kind}`}>
+            <span className="run-mark" role="img" aria-label={hint} title={hint}><Icon name={kind === "ok" ? "check" : kind === "cancelled" ? "stop" : "cross"} size={13} /></span>
+            <span className="run-name">
+              {job.process_id ? <a href={`#/designer/${job.process_id}?node=${encodeURIComponent(p.node)}`}>{nodeName(p.node)}</a> : nodeName(p.node)}
+              {p.runs > 1 && <span className="muted small"> × {p.runs.toLocaleString("ru-RU")}</span>}
+              {p.errors > 0 && !failed && <span className="small run-errors"> сбоев: {p.errors}</span>}
+            </span>
+            <span className="run-bar"><i style={{ width: `${(p.ms * 100) / max}%` }} /></span>
+            <span className="run-ms">{fmtMs(p.ms)}</span>
+          </div>
+        );
+      })}
+      {shown.length < path.length && <button className="link small" onClick={() => setAll(true)}>Показать все блоки ({path.length})</button>}
+    </div>
+  );
+}
+
+function Values({ title, data }: { title: string; data: Record<string, unknown> }) {
+  const rows = Object.entries(data || {});
+  return (
+    <section>
+      <h3>{title}</h3>
+      {rows.length === 0 ? <p className="muted small">Нет</p> : (
+        <table className="table compact values">
+          <tbody>
+            {rows.map(([k, v]) => (
+              <tr key={k}>
+                <td className="strong">{k}</td>
+                <td>{v !== null && typeof v === "object" ? <pre className="code">{JSON.stringify(v, null, 2)}</pre> : showValue(v) || <span className="muted">пусто</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }
 
@@ -236,7 +316,7 @@ function ArtifactVideo({ a }: { a: ArtifactInfo }) {
   );
 }
 
-function ArtifactThumb({ a }: { a: ArtifactInfo }) {
+function ArtifactThumb({ a, node, caption }: { a: ArtifactInfo; node?: string; caption?: string }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let u: string | null = null;
@@ -248,7 +328,7 @@ function ArtifactThumb({ a }: { a: ArtifactInfo }) {
   return (
     <a className="artifact" href={url || undefined} target="_blank" rel="noreferrer" download={a.content_type.startsWith("image/") ? undefined : a.name}>
       {url && a.content_type.startsWith("image/") ? <img src={url} alt={a.name} /> : <div className="file">{a.name}</div>}
-      <div className="muted small">{a.name}{a.node_id ? ` · ${a.node_id}` : ""}</div>
+      <div className="muted small">{caption || `${a.name}${node ? ` · ${node}` : ""}`}</div>
     </a>
   );
 }

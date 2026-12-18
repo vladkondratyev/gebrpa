@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, duration, fmtTime, Job } from "../api";
+import { api, duration, fmtTime, Job, SOURCE_LABEL } from "../api";
 import { StatusBadge, usePolling } from "../components";
 
 export default function Jobs({ processId }: { processId?: number }) {
@@ -55,7 +55,7 @@ export default function Jobs({ processId }: { processId?: number }) {
                   <StatusBadge status={j.status} />
                 </td>
                 <td>{j.executed_by || <span className="muted">{j.robot_name || "любой"}</span>}</td>
-                <td>{j.source === "schedule" ? "расписание" : j.source === "desktop" ? "на ПК сотрудника" : "вручную"}</td>
+                <td>{SOURCE_LABEL[j.source] || j.source}</td>
                 <td>{fmtTime(j.created_at)}</td>
                 <td>{duration(j.started_at, j.finished_at)}</td>
               </tr>

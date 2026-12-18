@@ -20,7 +20,9 @@ import { navigate } from "../App";
 import { Check, CheckResult, publish, RiskBadge } from "./MyRobots";
 import { DiffView, parseValue, ProcessDiff, RunDialog, showValue } from "../components";
 import { PickerDialog, PickOption, renameOutput } from "./Picker";
-import { DebugPanel, DebugState, TestCase, TestsSection } from "./DebugPanel";
+import { categoryIcon, Icon } from "../icons";
+import { blockSummary } from "../summary";
+import { DebugPanel, DebugState, DebugTarget, TestCase, TestsSection } from "./DebugPanel";
 import { VarInfo, VarInput, VarsCtx } from "./VarField";
 
 type Mock = { output?: string; vars?: Record<string, unknown>; error?: string };
@@ -51,6 +53,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   Уведомления: "#ca8a04",
   Очереди: "#e11d48",
   Документы: "#059669",
+  ЭДО: "#0369a1",
   Яндекс: "#dc2626",
   "Яндекс · Хранилища": "#ea580c",
 };
@@ -68,33 +71,26 @@ function edgeStyle(handle?: string | null) {
     : { style: { stroke: "#64748b" } };
 }
 
-/** Короткое описание блока на холсте: значение первого обязательного параметра. */
-function summary(def: BlockDef | undefined, params: Record<string, unknown>): string {
-  if (!def) return "";
-  const p = def.params.find((x) => x.required && x.kind !== "code") || def.params[0];
-  if (!p) return "";
-  const v = params[p.name] ?? p.default;
-  const s = p.labels?.[String(v)] || showValue(v);
-  return s ? `${p.label}: ${s.length > 38 ? s.slice(0, 38) + "…" : s}` : "";
-}
-
 function BlockNodeView({ data, selected }: NodeProps<BlockNode>) {
   const catalog = useContext(CatalogCtx);
   const def = catalog[data.blockType];
   const color = CATEGORY_COLORS[def?.category || ""] || "#64748b";
   const outputs = def?.outputs || [];
   const isStart = data.blockType === "core.start";
+  const info = blockSummary(def, data.params);
   return (
     <div className={`block-node ${selected ? "selected" : ""} ${data.invalid ? "invalid" : ""} ${data.dbg ? "dbg-" + data.dbg : ""}`}>
       {!isStart && <Handle type="target" position={Position.Left} id="in" />}
-      <div className="block-head" style={{ background: color }}>
+      <div className="block-head">
+        <span className="block-icon" style={{ background: `${color}1c`, color }}><Icon name={categoryIcon(def?.category)} /></span>
+        <span className="block-title">{data.label || def?.title || data.blockType}</span>
         {data.breakpoint && <span className="bp-dot" title="Точка останова" />}
-        {def?.title || data.blockType}
         {data.mock && <span className="mock-chip" title="Своя заглушка для пробного запуска">заглушка</span>}
       </div>
       <div className="block-body">
-        {data.label && <div className="block-label">{data.label}</div>}
-        <div className="block-summary">{summary(def, data.params)}</div>
+        {data.label && <div className="block-summary block-label">{def?.title}</div>}
+        {info.lines.map((l) => <div key={l.label} className="block-summary" title={`${l.label}: ${l.value}`}>{l.label}: {l.value}</div>)}
+        {info.result && <div className="block-summary" title="Результат попадёт в эту переменную">→ <code>{info.result}</code></div>}
       </div>
       {outputs.map((o, i) => (
         <div key={o.name}>
@@ -186,9 +182,16 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
   const [secretNames, setSecretNames] = useState<string[]>([]);
   const [debugOpen, setDebugOpen] = useState(false);
   const [debugState, setDebugState] = useState<DebugState | null>(null);
+  const history = useRef<{ past: Snapshot[]; future: Snapshot[]; now: Snapshot | null; saved: string | null }>({ past: [], future: [], now: null, saved: null });
+  const [canUndo, setCanUndo] = useState([false, false]);
   const [fixes, setFixes] = useState<SelectorFix[]>([]);
   const [fixesOpen, setFixesOpen] = useState(false);
   const [assistOpen, setAssistOpen] = useState(false);
+  const [debugTarget, setDebugTarget] = useState<DebugTarget | null>(null);
+  const lastVars = useRef<Record<string, unknown>>({});  // переменные последней отладки — для запуска отдельного блока
+  useEffect(() => {
+    if (debugState && Object.keys(debugState.variables).length) lastVars.current = debugState.variables;
+  }, [debugState]);
   const loadFixes = () => api<SelectorFix[]>(`/api/selector-fixes?process_id=${processId}`).then(setFixes).catch(() => {});
   useEffect(() => {
     loadFixes();
@@ -214,6 +217,7 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
         if (focusNode) f.nodes = f.nodes.map((n) => ({ ...n, selected: n.id === focusNode }));
         setNodes(f.nodes);
         setEdges(f.edges);
+        history.current = { past: [], future: [], now: null, saved: null };
         setTimeout(() => {
           const target = focusNode && f.nodes.find((n) => n.id === focusNode);
           if (target) flow.setCenter(target.position.x + 110, target.position.y + 40, { zoom: 1.2 });
@@ -324,8 +328,52 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
 
   const definition = () => fromFlow(nodes, edges, meta);
 
+  // ---------- отмена и повтор: снимок схемы после каждой паузы в правках
+  const snapshot = (): Snapshot => {
+    const def = definition();
+    const info = { name: proc!.name, description: proc!.description, minutes_saved: proc!.minutes_saved };
+    return { def, info, key: JSON.stringify([def, info]) };
+  };
+  const capture = () => {
+    if (!proc) return;
+    const h = history.current;
+    const snap = snapshot();
+    if (h.now?.key === snap.key) return;
+    if (h.now) {
+      h.past = [...h.past.slice(-99), h.now];
+      h.future = [];
+    } else h.saved = snap.key;
+    h.now = snap;
+    setCanUndo([h.past.length > 0, h.future.length > 0]);
+  };
+  useEffect(() => {
+    if (!history.current.now) { capture(); return; }
+    const t = window.setTimeout(capture, 350);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes, edges, meta, proc]);
+  const travel = (back: boolean) => {
+    capture();  // правка, которую ещё не успели записать, тоже отменяется
+    const h = history.current;
+    const snap = back ? h.past.pop() : h.future.pop();
+    if (!snap || !h.now) return;
+    (back ? h.future : h.past).push(h.now);
+    h.now = snap;
+    const f = toFlow(snap.def);
+    const marks = new Map(nodes.map((n) => [n.id, n]));
+    setNodes(f.nodes.map((n) => ({ ...n, selected: marks.get(n.id)?.selected, data: { ...n.data, breakpoint: marks.get(n.id)?.data.breakpoint } })));
+    setEdges(f.edges);
+    setMeta(snap.def);
+    setProc((p) => (p ? { ...p, ...snap.info } : p));
+    setDirty(snap.key !== h.saved);
+    setErrors([]);
+    setStatus(null);
+    setCanUndo([h.past.length > 0, h.future.length > 0]);
+  };
+
   const save = async (): Promise<boolean> => {
     if (!proc) return false;
+    const saving = snapshot().key;
     try {
       const p = await api<Process>(`/api/processes/${processId}`, {
         method: "PUT",
@@ -333,6 +381,7 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
       });
       setProc({ ...p });
       setDirty(false);
+      history.current.saved = saving;
       setStatus(`Сохранено, версия ${p.version}`);
       return true;
     } catch (e) {
@@ -373,19 +422,30 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
     setRunning(true);
   };
 
-  // горячие клавиши: сохранить, копировать, вставить
+  /** Выполнить блок: на паузе — прямо в текущем сеансе, иначе — отдельный запуск с переменными прошлой отладки. */
+  const runBlock = (id: string, only: boolean) => {
+    setDebugOpen(true);
+    setDebugTarget({ id, only, vars: lastVars.current, at: Date.now() });
+  };
+
+  // горячие клавиши: сохранить, отменить, вернуть, копировать, вставить
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      const inField = (e.target as HTMLElement).closest("input, textarea, select");
-      if (mod && e.key.toLowerCase() === "s") {
+      const inField = (e.target as HTMLElement).closest("input, textarea, select, .modal-backdrop") || document.querySelector(".modal-backdrop");
+      // в русской раскладке Ctrl+Z приходит как «я» — тогда смотрим на саму клавишу
+      const key = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.replace(/^Key/, "").toLowerCase();
+      if (mod && !inField && (key === "z" || key === "y")) {
+        e.preventDefault();
+        travel(key === "z" && !e.shiftKey);
+      } else if (mod && key === "s") {
         e.preventDefault();
         save();
-      } else if (mod && e.key.toLowerCase() === "c" && !inField) {
+      } else if (mod && key === "c" && !inField && !window.getSelection()?.toString()) {
         const sel = nodes.filter((n) => n.selected);
         const ids = new Set(sel.map((n) => n.id));
         clipboard.current = { nodes: sel, edges: edges.filter((ed) => ids.has(ed.source) && ids.has(ed.target)) };
-      } else if (mod && e.key.toLowerCase() === "v" && !inField && clipboard.current?.nodes.length) {
+      } else if (mod && key === "v" && !inField && clipboard.current?.nodes.length) {
         const map: Record<string, string> = {};
         const copies = clipboard.current.nodes
           .filter((n) => n.data.blockType !== "core.start")
@@ -420,7 +480,7 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
     const live = debugState && (debugState.status === "running" || debugState.status === "paused");
     setNodes((nds) => nds.map((n) => {
       const dbg: BlockData["dbg"] = !debugState ? undefined
-        : n.id === debugState.failed_node ? "failed"
+        : n.id === debugState.failed_node || (debugState.paused_error && n.id === debugState.node) ? "failed"
         : live && n.id === debugState.node ? "current"
         : visited.has(n.id) ? "visited" : undefined;
       return n.data.dbg === dbg ? n : { ...n, data: { ...n.data, dbg } };
@@ -524,6 +584,8 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
           </a>
           <strong>{proc.name}</strong>
           <span className="muted">v{proc.version}{dirty ? " · не сохранено" : ""}</span>
+          <button className="tool" disabled={!canUndo[0] && !dirty} onClick={() => travel(true)} title="Отменить (Ctrl+Z)" aria-label="Отменить"><Icon name="undo" /></button>
+          <button className="tool" disabled={!canUndo[1]} onClick={() => travel(false)} title="Вернуть (Ctrl+Shift+Z)" aria-label="Вернуть"><Icon name="redo" /></button>
           <span className="spacer" />
           {status && <span className="muted">{status}</span>}
           {fixes.length > 0 && <button className="warn-chip" onClick={() => setFixesOpen(true)}>Робот исправил селекторы: {fixes.length}</button>}
@@ -559,7 +621,7 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
             >
               <Background gap={20} />
               <Controls />
-              <MiniMap pannable zoomable />
+              <MiniMap pannable zoomable nodeColor={(n) => `${CATEGORY_COLORS[byType[(n.data as BlockData).blockType]?.category] || "#64748b"}99`} nodeBorderRadius={12} />
             </ReactFlow>
             {debugOpen && (
               <DebugPanel
@@ -567,7 +629,10 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
                 definition={definition}
                 breakpoints={breakpoints}
                 onState={setDebugState}
-                onClose={() => setDebugOpen(false)}
+                target={debugTarget}
+                onTarget={setDebugTarget}
+                blockTitle={(id) => { const n = nodes.find((x) => x.id === id); return n ? n.data.label || byType[n.data.blockType]?.title || id : id; }}
+                onClose={() => { setDebugOpen(false); setDebugTarget(null); }}
                 onSaveTest={(t) => { setMeta({ ...meta, tests: [...(meta.tests || []), t] }); markDirty(); setStatus("Тест добавлен — сохраните процесс"); }}
               />
             )}
@@ -587,6 +652,7 @@ function DesignerInner({ processId, focusNode, me }: { processId: number; focusN
                 onBreakpoint={() => toggleBreakpoint(current.id)}
                 onPick={(o) => applyPick(current, o)}
                 startPage={() => startPage(current.id)}
+                onRun={(!personal || can(me, "developer")) && current.data.blockType !== "core.start" ? (only) => runBlock(current.id, only) : undefined}
                 onDelete={() => {
                   setNodes((nds) => nds.filter((n) => n.id !== current.id));
                   setEdges((eds) => eds.filter((e) => e.source !== current.id && e.target !== current.id));
@@ -784,7 +850,7 @@ function Palette({ catalog, onAdd }: { catalog: BlockDef[]; onAdd: (type: string
               onDragStart={(e) => e.dataTransfer.setData("application/rpa-block", b.type)}
               onDoubleClick={() => onAdd(b.type)}
             >
-              <span className="dot" style={{ background: CATEGORY_COLORS[cat] }} />
+              <span style={{ color: CATEGORY_COLORS[cat] }}><Icon name={categoryIcon(cat)} size={15} /></span>
               {b.title}
             </div>
           ))}
@@ -804,6 +870,7 @@ function NodeInspector({
   onBreakpoint,
   onPick,
   startPage,
+  onRun,
 }: {
   node: BlockNode;
   def?: BlockDef;
@@ -812,6 +879,7 @@ function NodeInspector({
   onBreakpoint: () => void;
   onPick: (o: PickOption) => void;
   startPage: () => { url: string; browser: string };
+  onRun?: (only: boolean) => void;
 }) {
   const [picking, setPicking] = useState(false);
   useEffect(() => setPicking(false), [node.id]);
@@ -821,6 +889,12 @@ function NodeInspector({
     <div className="inspector-form">
       <h3>{def.title}</h3>
       {def.description && <p className="muted small">{def.description}</p>}
+      {onRun && (
+        <div className="run-block">
+          <button className="secondary small" onClick={() => onRun(true)} title="Выполнить только этот блок — с переменными последней отладки">▶ Только этот блок</button>
+          <button className="secondary small" onClick={() => onRun(false)} title="Начать с этого блока и идти дальше по схеме">▶ Отсюда</button>
+        </div>
+      )}
       <label className="field">
         <span>Подпись на холсте</span>
         <input value={node.data.label || ""} placeholder="необязательно" onChange={(e) => onChange({ label: e.target.value })} />
@@ -1047,11 +1121,13 @@ function ProcessSettings({ proc, meta, onChange, tests }: { proc: Process; meta:
         <li>Результат блока попадает в переменную из поля «Записать в». Чтобы вставить её в другой блок, нажмите «{"{x}"}» у поля или наберите <code>{"{{"}</code>.</li>
         <li>В любом текстовом поле можно считать: <code>{"{{ row['Сумма'] * 2 }}"}</code>.</li>
         <li>Выход «Тело» цикла можно не замыкать: в конце ветки выполнение вернётся в цикл.</li>
-        <li>Ctrl+S — сохранить, Ctrl+C / Ctrl+V — копировать блоки, Delete — удалить.</li>
+        <li>Ctrl+Z — отменить, Ctrl+Shift+Z — вернуть, Ctrl+S — сохранить, Ctrl+C / Ctrl+V — копировать блоки, Delete — удалить.</li>
       </ul>
     </div>
   );
 }
+
+type Snapshot = { key: string; def: Definition; info: { name: string; description: string; minutes_saved?: number } };
 
 type VersionInfo = { version: number; author: string; created_at: string; blocks: number };
 

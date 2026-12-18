@@ -22,6 +22,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from rpa_engine import catalog, validate
+from rpa_engine.registry import get_block
 
 from . import services
 from .access import (
@@ -65,6 +66,7 @@ class ProcessIn(BaseModel):
     description: str = ""
     definition: Optional[Dict[str, Any]] = None
     minutes_saved: Optional[int] = None
+    folder: Optional[str] = Field(None, max_length=100)  # папка в списке; "" — убрать из папки
     personal: Optional[bool] = None  # при создании: личный робот; пусто — по роли (оператор создаёт личных)
 
 
@@ -120,6 +122,7 @@ class FinishIn(BaseModel):
     error: Optional[str] = None
     outputs: Dict[str, Any] = {}
     failed_node: Optional[str] = None
+    path: List[Dict[str, Any]] = Field([], max_length=5000)
 
 
 # ---------------------------------------------------------------- сериализация
@@ -127,6 +130,7 @@ def process_out(p: Process, full: bool = True, who: Optional[Principal] = None) 
     out = {"id": p.id, "name": p.name, "description": p.description, "version": p.version,
            "minutes_saved": p.minutes_saved or 0, "test_version": p.test_version, "prod_version": p.prod_version,
            "level": p.level, "owner": p.owner, "desktop_version": p.desktop_version,
+           "folder": p.folder or "",
            "created_at": iso(p.created_at), "updated_at": iso(p.updated_at)}
     if who is not None:
         out["can_edit"] = can_edit(p, who)
@@ -196,7 +200,9 @@ def stats(db: Session = Depends(get_session)) -> Dict[str, Any]:
 @app.get("/api/processes")
 def list_processes(db: Session = Depends(get_session), who: Principal = Depends(VIEW)) -> List[Dict[str, Any]]:
     rows = db.execute(select(Process).where(visible_processes(who)).order_by(Process.name)).scalars()
-    return [process_out(p, full=False, who=who) for p in rows]
+    last, following = services.last_jobs(db, visible_jobs(who)), services.next_runs(db)
+    return [{**process_out(p, full=False, who=who), "next_run_at": iso(following.get(p.id)),
+             "last_job": {**last[p.id], "at": iso(last[p.id]["at"])} if p.id in last else None} for p in rows]
 
 
 @app.post("/api/processes", status_code=201)
@@ -206,7 +212,7 @@ def create_process(body: ProcessIn, db: Session = Depends(get_session),
     if db.execute(select(Process).where(Process.name == body.name)).scalar_one_or_none():
         raise HTTPException(409, "Процесс с таким именем уже есть")
     p = Process(name=body.name, description=body.description, definition=body.definition or EMPTY_PROCESS,
-                minutes_saved=body.minutes_saved or 0, **fields)
+                minutes_saved=body.minutes_saved or 0, folder=(body.folder or "").strip() or None, **fields)
     db.add(p)
     db.commit()
     db.add(ProcessVersion(process_id=p.id, version=1, definition=p.definition, author=who.username))
@@ -228,6 +234,8 @@ def update_process(pid: int, body: ProcessIn, db: Session = Depends(get_session)
     p.name, p.description = body.name, body.description
     if body.minutes_saved is not None:
         p.minutes_saved = body.minutes_saved
+    if body.folder is not None:
+        p.folder = body.folder.strip() or None
     changed = body.definition is not None and body.definition != p.definition
     if changed:
         p.definition = body.definition
@@ -290,7 +298,57 @@ def list_jobs(
 @app.get("/api/jobs/{jid}")
 def get_job(job: Job = Depends(job_view), db: Session = Depends(get_session),
             who: Principal = Depends(VIEW)) -> Dict[str, Any]:
-    return {**job_out(job, who), "waiting": services.waiting_reason(db, job)}
+    return {**job_out(job, who), "waiting": services.waiting_reason(db, job), "path": job.path or [],
+            "nodes": node_names(job.definition), "can_retry": retry_problem(db, job) is None and who.can("operator")}
+
+
+def node_names(definition: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """Как блоки называются для человека: подпись на холсте, иначе название блока."""
+    out = {}
+    for n in (definition or {}).get("nodes") or []:
+        try:
+            title = get_block(n.get("type", "")).title
+        except KeyError:
+            title = n.get("type") or ""
+        out[str(n.get("id"))] = n.get("label") or title
+    return out
+
+
+def retry_problem(db: Session, job: Job) -> Optional[str]:
+    from .privacy import ERASED, retention_days
+
+    if job.status not in services.FINAL_STATUSES:
+        return "Запуск ещё не завершён"
+    if job.source in ("debug", "desktop"):
+        return "Отладку и запуски на компьютере сотрудника отсюда не повторяют"
+    if job.process_id is None or db.get(Process, job.process_id) is None:
+        return "Процесс удалён"
+    days = retention_days()
+    expired = days and job.finished_at and job.finished_at < utcnow() - dt.timedelta(days=days)
+    if expired or ERASED in str(job.inputs or ""):
+        return "Входные данные удалены (срок хранения или запрос субъекта) — запустите процесс заново"
+    return None
+
+
+@app.post("/api/jobs/{jid}/retry", status_code=201)
+def retry_job(job: Job = Depends(job_view), db: Session = Depends(get_session),
+              who: Principal = Depends(OPERATE)) -> Dict[str, Any]:
+    """Ещё один запуск с теми же входными данными, метками и роботом. Версия — текущая для того же окружения:
+    обычно повторяют после исправления процесса."""
+    from .releases import resolve
+
+    problem = retry_problem(db, job)
+    if problem:
+        raise HTTPException(409, problem)
+    p = db.get(Process, job.process_id)
+    require_server_process(p)
+    errors = validate(resolve(db, p, job.environment or "dev")[2])
+    if errors:
+        raise HTTPException(422, {"message": "Процесс содержит ошибки", "errors": errors})
+    new = services.create_job(db, p, job.inputs, job.required_tags, job.robot_name, "retry", started_by=who.username,
+                              queue_id=job.queue_id, env=job.environment or "dev")
+    audit(db, who, "process.run", "job", new.id, {"process": p.name, "retry_of": job.id})
+    return job_out(new, who)
 
 
 @app.get("/api/jobs/{jid}/logs", dependencies=[Depends(job_view)])
@@ -458,7 +516,7 @@ def agent_finish(jid: int, body: FinishIn, db: Session = Depends(get_session)) -
         raise HTTPException(422, "Недопустимый статус")
     if job.status in services.FINAL_STATUSES:
         return {"ok": False, "reason": f"Запуск уже завершён со статусом {job.status}"}
-    services.finish_job(db, job, body.status, for_storage(body.error), body.outputs, body.failed_node)
+    services.finish_job(db, job, body.status, for_storage(body.error), body.outputs, body.failed_node, body.path)
     return {"ok": True}
 
 

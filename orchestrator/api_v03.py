@@ -78,6 +78,7 @@ class DebugSession:
         status = ("paused" if d and d.state == "paused" else "running") if r is None else r.status
         return {"id": self.id, "status": status, "node": d.current if d else None,
                 "breakpoints": sorted(d.breakpoints) if d else [], "variables": d.variables() if d else {},
+                "paused_error": d.paused_error if d else None, "can_jump": True,
                 "trace": d.trace if d else [], "logs": self.logs[after:], "log_count": len(self.logs),
                 "error": r.error if r else None, "failed_node": r.failed_node if r else None,
                 "outputs": safe(r.outputs) if r else {},
@@ -93,6 +94,7 @@ class DebugIn(BaseModel):
     inputs: Dict[str, Any] = {}
     breakpoints: List[str] = []
     step: bool = False
+    pause_on_error: bool = False  # сбой блока — пауза, а не конец: исправить и выполнить ещё раз
     sandbox: Dict[str, bool] = {"external": True, "files": False}
     mocks: Dict[str, Dict[str, Any]] = {}
     process_id: Optional[int] = None
@@ -145,7 +147,7 @@ def debug_start(body: DebugIn, db: Session = Depends(get_session), who: Principa
     for problem in problems:
         s.logs.append({"ts": time.time(), "level": "warning", "node": None,
                        "message": f"Пропущен {problem} — для заглушек он не нужен"})
-    s.debugger = Debugger(set(body.breakpoints), body.step)
+    s.debugger = Debugger(set(body.breakpoints), body.step, body.pause_on_error)
     s.ctx.debugger = s.debugger
 
     def work() -> None:
@@ -182,6 +184,8 @@ def debug_state(sid: str, after: int = 0, who: Principal = Depends(_current)) ->
 class DebugCommandIn(BaseModel):
     action: str
     breakpoints: Optional[List[str]] = None
+    node: Optional[str] = None  # jump и run_from: какой блок выполнить
+    params: Dict[str, Dict[str, Any]] = {}  # параметры блоков, изменённые в дизайнере после начала отладки
 
 
 @router.post("/api/debug/{sid}/command")
@@ -189,18 +193,20 @@ def debug_command(sid: str, body: DebugCommandIn, who: Principal = Depends(_curr
                   db: Session = Depends(get_session)) -> Dict[str, Any]:
     s = _session(sid, who)
     if getattr(s, "remote", False):
-        if body.action not in ("continue", "step", "stop", "breakpoints"):
-            raise HTTPException(422, "Команда: continue, step, stop или breakpoints")
+        if body.action not in ("continue", "step", "stop", "jump", "run_from", "breakpoints"):
+            raise HTTPException(422, "Команда: continue, step, jump, run_from, stop или breakpoints")
         if body.action == "stop":
             j = db.get(Job, s.job_id)
             if j is not None and j.status == "queued":  # робот ещё не взял — просто отменяем запуск
                 j.status, j.finished_at, j.error = "cancelled", utcnow(), "Отладка остановлена до начала"
                 db.commit()
                 return s.out()
-        cmd = {"action": body.action}
+        cmd: Dict[str, Any] = {"action": body.action, "node": body.node, "params": body.params}
         if body.breakpoints is not None:
             cmd["breakpoints"] = body.breakpoints
-        s.send(cmd, wait=True, timeout=5)
+        r = s.send(cmd, wait=True, timeout=5)
+        if body.action in ("jump", "run_from") and r is not None and not r.get("ok", True):
+            raise HTTPException(409, str(r.get("error") or "Робот не выполнил команду"))
         return s.out()
     if body.breakpoints is not None:
         s.debugger.breakpoints = set(body.breakpoints)
@@ -208,7 +214,7 @@ def debug_command(sid: str, body: DebugCommandIn, who: Principal = Depends(_curr
         if s.result is not None:
             raise HTTPException(409, "Процесс уже завершён")
         try:
-            s.debugger.command(body.action)
+            s.debugger.command(body.action, body.node, body.params)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         s.debugger.wait_running()

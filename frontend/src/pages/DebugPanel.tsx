@@ -15,10 +15,46 @@ export type DebugState = {
   logs: { ts: number; level: string; node: string | null; message: string }[];
   log_count: number;
   error: string | null;
+  paused_error?: string | null;
+  can_jump?: boolean;
   failed_node: string | null;
   outputs: Record<string, unknown>;
   selector_fixes: { node: string; old: string; new: string; reason: string }[];
 };
+
+/** Выполнить не весь процесс, а один блок или всё, что после него. */
+export type DebugTarget = { id: string; only: boolean; vars: Record<string, unknown>; at: number };
+
+function partial(def: Definition, t: DebugTarget): Definition {
+  const start = def.nodes.find((n) => n.type === "core.start");
+  if (!start || start.id === t.id) return def;
+  const keep = new Set([t.id]);
+  if (!t.only) {
+    const queue = [t.id];
+    while (queue.length) {
+      const cur = queue.shift();
+      def.edges.filter((e) => e.source === cur && !keep.has(e.target)).forEach((e) => { keep.add(e.target); queue.push(e.target); });
+    }
+  }
+  return {
+    ...def, tests: undefined,
+    nodes: def.nodes.filter((n) => n === start || keep.has(n.id)),
+    edges: [{ source: start.id, sourceHandle: "out", target: t.id }, ...(t.only ? [] : def.edges.filter((e) => keep.has(e.source) && keep.has(e.target)))],
+  };
+}
+
+/** Значения, которые можно подставить снова: без обрезанных для показа и без скрытых секретов. */
+function reusable(vars: Record<string, unknown>): { values: Record<string, unknown>; skipped: string[] } {
+  const values: Record<string, unknown> = {};
+  const skipped: string[] = [];
+  Object.entries(vars).forEach(([k, v]) => {
+    if (k === "last_error") return;
+    const cutOff = v !== null && typeof v === "object" && "__truncated__" in v;
+    if (cutOff || (JSON.stringify(v) ?? "").includes("***")) skipped.push(k);
+    else values[k] = v;
+  });
+  return { values, skipped };
+}
 
 export type TestCase = {
   name: string;
@@ -39,7 +75,7 @@ type TestReport = {
 const STATUS: Record<string, string> = { waiting: "ждёт робота", running: "выполняется", paused: "пауза", success: "завершён успешно", failed: "ошибка", cancelled: "остановлен" };
 
 export function DebugPanel({
-  processId, definition, breakpoints, onState, onClose, onSaveTest,
+  processId, definition, breakpoints, onState, onClose, onSaveTest, target, onTarget, blockTitle,
 }: {
   processId: number;
   definition: () => Definition;
@@ -47,9 +83,16 @@ export function DebugPanel({
   onState: (s: DebugState | null) => void;
   onClose: () => void;
   onSaveTest: (t: TestCase) => void;
+  target: DebugTarget | null;
+  onTarget: (t: DebugTarget | null) => void;
+  blockTitle: (id: string) => string;
 }) {
   const def0 = definition();
-  const [inputs, setInputs] = useState(() => JSON.stringify(Object.fromEntries(def0.variables.filter((v) => v.name).map((v) => [v.name, v.default])), null, 1));
+  const defaults = () => Object.fromEntries(def0.variables.filter((v) => v.name).map((v) => [v.name, v.default]));
+  const [inputs, setInputs] = useState(() => JSON.stringify(defaults(), null, 1));
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const [pauseOnError, setPauseOnError] = useState(true);
+  const sent = useRef<Record<string, string>>({});  // параметры блоков, которые уже знает сеанс
   const [external, setExternal] = useState(true);
   const [files, setFiles] = useState(true);
   const [step, setStep] = useState(false);
@@ -91,6 +134,30 @@ export function DebugPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [breakpoints.join(",")]);
 
+  // «Только этот блок» / «Отсюда»: на паузе — в текущем сеансе, иначе — подготовить отдельный запуск
+  useEffect(() => {
+    if (!target) return;
+    if (state?.status === "paused" && state.can_jump) {
+      onTarget(null);
+      command(target.only ? "jump" : "run_from", target.id);
+      return;
+    }
+    if (live) {
+      onTarget(null);
+      setErr(state?.status === "paused" ? "Робот старой версии не умеет выполнять отдельный блок — обновите его" : "Сначала дождитесь паузы или остановите отладку");
+      return;
+    }
+    const { values, skipped: no } = reusable(target.vars);
+    setInputs(JSON.stringify({ ...defaults(), ...values }, null, 1));
+    setSkipped(no);
+    setState(null);
+    onState(null);
+    setErr(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target?.at]);
+  const wholeProcess = () => { onTarget(null); setInputs(JSON.stringify(defaults(), null, 1)); setSkipped([]); };
+
+  const paramsOf = (d: Definition) => Object.fromEntries(d.nodes.map((n) => [n.id, JSON.stringify(n.params || {})]));
   const start = async () => {
     setErr(null);
     const parsed = parseValue(inputs || "{}");
@@ -99,18 +166,29 @@ export function DebugPanel({
       return;
     }
     const sandbox = { external, files };
-    startedWith.current = { inputs: parsed as Record<string, unknown>, sandbox };
+    const whole = definition();
+    const def = target ? partial(whole, target) : whole;
+    startedWith.current = target ? null : { inputs: parsed as Record<string, unknown>, sandbox };
+    sent.current = paramsOf(def);
     try {
-      update(await api<DebugState>("/api/debug", { method: "POST", json: { definition: definition(), inputs: parsed, breakpoints, step, sandbox, process_id: processId, robot: where || null } }));
+      update(await api<DebugState>("/api/debug", { method: "POST", json: { definition: def, inputs: parsed, breakpoints, step, pause_on_error: pauseOnError, sandbox, process_id: processId, robot: where || null } }));
     } catch (e) {
-      setErr((e as Error).message);
+      const errors = (e as { details?: { errors?: string[] } }).details?.errors;
+      setErr([(e as Error).message, ...(errors || [])].join("\n"));
     }
   };
 
-  const command = async (action: string) => {
+  /** jump — выполнить блок node и снова встать на паузу; run_from — выполнить его и идти дальше. */
+  const command = async (action: string, node?: string) => {
     if (!state) return;
+    setErr(null);
+    // селектор, исправленный во время паузы, должен сработать сразу — без перезапуска отладки
+    const now = paramsOf(definition());
+    const params = Object.fromEntries(Object.entries(now).filter(([id, p]) => id in sent.current && sent.current[id] !== p).map(([id, p]) => [id, JSON.parse(p)]));
     try {
-      update(await api<DebugState>(`/api/debug/${state.id}/command`, { method: "POST", json: { action } }));
+      const s = await api<DebugState>(`/api/debug/${state.id}/command`, { method: "POST", json: { action, node: node ?? null, params } });
+      Object.keys(params).forEach((id) => { sent.current[id] = now[id]; });
+      update(s);
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -135,7 +213,7 @@ export function DebugPanel({
     const onKey = (e: KeyboardEvent) => {
       if (state?.status !== "paused") return;
       if (e.key === "F8") { e.preventDefault(); command("continue"); }
-      if (e.key === "F10") { e.preventDefault(); command("step"); }
+      if (e.key === "F10") { e.preventDefault(); if (state.paused_error) command("jump", state.node || undefined); else command("step"); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -153,7 +231,12 @@ export function DebugPanel({
     <div className="debug-panel">
       <div className="debug-head">
         <strong>🐞 Отладка</strong>
-        {state && <span className={`badge status-${state.status === "paused" ? "queued" : state.status}`}>{STATUS[state.status]}{state.node && live ? ` · ${state.node}` : ""}</span>}
+        {state && <span className={`badge status-${state.status === "paused" ? "queued" : state.status}`}>{STATUS[state.status]}{state.node && live ? ` · ${blockTitle(state.node)}` : ""}</span>}
+        {target && !live && (
+          <span className="target-chip">{target.only ? "Только блок" : "Начиная с блока"} «{blockTitle(target.id)}»
+            <button className="link" onClick={wholeProcess} title="Отлаживать весь процесс" aria-label="Отлаживать весь процесс">✕</button>
+          </span>
+        )}
         <span className="spacer" />
         {state?.remote && <span className="muted small">на роботе {state.robot}</span>}
         {!live && (
@@ -166,27 +249,46 @@ export function DebugPanel({
             </select>
             <label className="checkbox small" title="HTTP, почта, 1С, ИИ, web, desktop, очереди и т.п. не вызываются: блоки возвращают заглушки"><input type="checkbox" checked={external} onChange={(e) => setExternal(e.target.checked)} /> Заглушки внешних систем</label>
             <label className="checkbox small" title="Перемещение, удаление и запись файлов не выполняются"><input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} /> Не менять файлы</label>
+            <label className="checkbox small" title="Если блок не сработал, процесс встанет на паузу: исправьте блок и повторите его, не начиная сначала"><input type="checkbox" checked={pauseOnError} onChange={(e) => setPauseOnError(e.target.checked)} /> Пауза при сбое</label>
             <label className="checkbox small"><input type="checkbox" checked={step} onChange={(e) => setStep(e.target.checked)} /> Пошагово с начала</label>
             <button className="small" onClick={start}>▶ {state ? "Заново" : "Начать"}</button>
           </>
         )}
         {state?.status === "paused" && (
           <>
-            <button className="small" onClick={() => command("continue")} title="F8">▶ Продолжить</button>
-            <button className="secondary small" onClick={() => command("step")} title="F10">⤼ Шаг</button>
+            {state.paused_error ? (
+              <>
+                <button className="small" onClick={() => command("jump", state.node || undefined)} title="F10">↻ Повторить блок</button>
+                <button className="secondary small" onClick={() => command("continue")} title="F8">Завершить с ошибкой</button>
+              </>
+            ) : (
+              <>
+                <button className="small" onClick={() => command("continue")} title="F8">▶ Продолжить</button>
+                <button className="secondary small" onClick={() => command("step")} title="F10">⤼ Шаг</button>
+              </>
+            )}
           </>
         )}
         {live && <button className="danger small" onClick={() => command("stop")}>■ Стоп</button>}
-        {state && !live && <button className="secondary small" onClick={saveAsTest}>Сохранить как тест</button>}
+        {state && !live && !target && startedWith.current && <button className="secondary small" onClick={saveAsTest}>Сохранить как тест</button>}
         <button className="link" onClick={() => { onState(null); onClose(); }} title="Закрыть">✕</button>
       </div>
-      {err && <div className="error-box">{err}</div>}
+      {err && <pre className="error-box">{err}</pre>}
       {!state && (
         <div className="debug-body">
           <label className="field debug-inputs">
-            <span>Входные данные (JSON)</span>
+            <span>{target ? "Переменные перед блоком (JSON)" : "Входные данные (JSON)"}</span>
             <textarea className="code" rows={4} value={inputs} onChange={(e) => setInputs(e.target.value)} />
           </label>
+          {target && (
+            <p className="muted small">
+              {Object.keys(target.vars).length ? "Подставлены переменные последней отладки — их можно поправить." : "Отладки ещё не было, поэтому здесь только входные переменные. Впишите значения, которые нужны блоку."}
+              {skipped.length > 0 && <> Слишком большие или секретные значения не подставлены: <b>{skipped.join(", ")}</b>.</>}
+              {/^(web|excel|desktop|vision)\./.test(def0.nodes.find((n) => n.id === target.id)?.type || "") && !/^(web|excel)\.open$/.test(def0.nodes.find((n) => n.id === target.id)?.type || "") && (
+                <> Отдельный запуск начинается с чистого листа: браузер, книга или окно ещё не открыты. Если они нужны блоку, отлаживайте весь процесс до паузы и нажмите «Только этот блок» там.</>
+              )}
+            </p>
+          )}
           <p className="muted small">
             {where
               ? `Процесс выполнится на роботе ${where} — с его окнами, 1С, Citrix и сетевыми папками. Если робот занят, отладка начнётся после текущего запуска.`
@@ -198,7 +300,11 @@ export function DebugPanel({
       )}
       {state && (
         <div className="debug-body">
-          {state.error && <div className="error-box">{state.failed_node && <b>{state.failed_node}: </b>}{state.error}</div>}
+          {state.paused_error && (
+            <div className="error-box"><b>{blockTitle(state.node || "")}: </b>{state.paused_error}
+              <div className="small">Процесс на паузе, всё открытое осталось на месте. Исправьте блок справа и нажмите «Повторить блок».</div></div>
+          )}
+          {state.error && <div className="error-box">{state.failed_node && <b>{blockTitle(state.failed_node)}: </b>}{state.error}</div>}
           {state.selector_fixes.length > 0 && (
             <div className="info-box">Самовосстановление: {state.selector_fixes.map((f) => `${f.node}: ${f.old} → ${f.new}`).join("; ")}</div>
           )}
@@ -227,7 +333,7 @@ export function DebugPanel({
           ) : (
             <div className="debug-logs">
               {state.logs.slice(-300).map((l, i) => (
-                <div key={i} className={`log-line level-${l.level}`}><span className="muted">{l.node || "—"}</span> {l.message}</div>
+                <div key={i} className={`log-line level-${l.level}`}><span className="muted">{l.node ? blockTitle(l.node) : "—"}</span> {l.message}</div>
               ))}
             </div>
           )}

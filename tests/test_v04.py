@@ -587,6 +587,32 @@ def test_debug_on_robot(client, live_server):
         agent.stop_event.set()
 
 
+def test_fix_block_on_robot_without_restart(client, live_server):
+    """0.15: сбой на роботе — пауза; исправленный в дизайнере блок выполняется ещё раз в том же сеансе."""
+    from rpa_robot.agent import Agent
+    agent = Agent(live_server, "fix-robot", ["fix"], token="test-token", poll_interval=0.2)
+    threading.Thread(target=agent.run_forever, daemon=True).start()
+    assert _wait(lambda: any(r["name"] == "fix-robot" and r["online"] for r in client.get("/api/robots").json()), 10)
+    d = {"variables": [], "outputs": ["y"], "nodes": [
+        {"id": "s", "type": "core.start"}, {"id": "b", "type": "core.set_variable", "params": {"name": "y", "value": "{{ нет }}"}}],
+        "edges": [{"source": "s", "target": "b"}]}
+    try:
+        sid = client.post("/api/debug", json={"definition": d, "pause_on_error": True, "robot": "fix-robot"}).json()["id"]
+
+        def state():
+            return client.get(f"/api/debug/{sid}").json()
+        assert _wait(lambda: state()["paused_error"], 15), state()
+        assert state()["can_jump"] and state()["node"] == "b"
+        url = f"/api/debug/{sid}/command"
+        assert client.post(url, json={"action": "jump", "node": "x"}).status_code == 409
+        client.post(url, json={"action": "run_from", "node": "b", "params": {"b": {"name": "y", "value": "5"}}})
+        assert _wait(lambda: state()["status"] == "success", 15), state()
+        job = client.get(f"/api/jobs/{state()['job_id']}").json()
+        assert str(job["outputs"]["y"]) == "5" and [p["node"] for p in job["path"]] == ["s", "b"] and not job["can_retry"]
+    finally:
+        agent.stop_event.set()
+
+
 def test_debug_on_robot_permissions(client):
     client.post("/api/users", json={"username": "dbg-op", "password": "pass-12345", "role": "operator"})
     tok = client.post("/api/auth/login", json={"username": "dbg-op", "password": "pass-12345"}, headers={}).json()["token"]

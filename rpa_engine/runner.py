@@ -45,6 +45,21 @@ class RunResult:
     failed_node: Optional[str] = None
     steps: int = 0
     policy_violation: bool = False  # остановлен политикой личных роботов
+    path: List[Dict[str, Any]] = field(default_factory=list)  # пройденные блоки: node, runs, ms, status
+
+
+class _Path:
+    """Пройденный путь: строка на блок (в порядке первого выполнения), поэтому длинные циклы не раздувают итог."""
+
+    def __init__(self) -> None:
+        self.rows: Dict[str, Dict[str, Any]] = {}
+
+    def add(self, node: str, started: float, status: str) -> None:
+        row = self.rows.setdefault(node, {"node": node, "runs": 0, "ms": 0, "errors": 0, "status": status})
+        row["runs"] += 1
+        row["ms"] += int((time.perf_counter() - started) * 1000)
+        row["errors"] += status == "error"
+        row["status"] = status
 
 
 def validate(definition: Dict[str, Any]) -> List[str]:
@@ -146,12 +161,14 @@ def run_process(
     ctx = ctx or Context()
     ctx.settings = dict(definition.get("settings") or {}, **(ctx.settings or {}))
     recording.start_screen(ctx)
-    result = _run(definition, inputs, ctx)
+    path = _Path()
+    result = _run(definition, inputs, ctx, path)
+    result.path = list(path.rows.values())
     recording.finalize(ctx, result.status)  # видео — к запуску (по настройке record_video) или в корзину
     return result
 
 
-def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Context) -> RunResult:
+def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Context, path: _Path) -> RunResult:
     for var in definition.get("variables") or []:
         name = var.get("name")
         if name and name not in ctx.vars:
@@ -159,6 +176,8 @@ def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Cont
     ctx.vars.update(inputs or {})
 
     nodes = {n["id"]: n for n in definition["nodes"]}
+    if ctx.debugger is not None:
+        ctx.debugger.nodes = nodes
     edges: Dict[Tuple[str, str], str] = {}
     for e in definition.get("edges") or []:
         edges[(e["source"], e.get("sourceHandle") or "out")] = e["target"]
@@ -173,13 +192,15 @@ def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Cont
             steps += 1
             if steps > MAX_STEPS:
                 raise RuntimeError(f"Превышен лимит шагов ({MAX_STEPS}): возможно, бесконечный цикл")
+            dbg = ctx.debugger
+            if dbg is not None:
+                ctx.current_node = current
+                current = dbg.before(ctx, current)
             node = nodes[current]
             bdef = get_block(node["type"])
             ctx.current_node = current
             ctx.current_label = node.get("label") or ""
-            dbg = ctx.debugger
-            if dbg is not None:
-                dbg.before(ctx, current)
+            started = time.perf_counter()
             try:
                 params = _resolve_params(ctx, bdef, node.get("params") or {})
                 if ctx.policy is not None:
@@ -190,8 +211,10 @@ def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Cont
                 else:
                     handle = bdef.func(ctx, params) or "out"
             except Cancelled:
+                path.add(current, started, "cancelled")
                 raise
             except Exception as exc:
+                path.add(current, started, "error")
                 message = ctx.mask(f"{bdef.title}: {exc}")
                 if dbg is not None:
                     dbg.after(ctx, current, None, message)
@@ -200,6 +223,8 @@ def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Cont
                 target = edges.get((current, "error")) if bdef.error_output and not violation else None
                 ctx.log(message, "error")
                 _capture_error_artifacts(ctx)
+                if target is None and dbg is not None and not violation:
+                    target = dbg.on_error(ctx, current, message)  # пауза на сбое: исправить и повторить
                 if target is None:
                     ctx.log(traceback.format_exc(), "debug")
                     return RunResult(
@@ -213,6 +238,7 @@ def _run(definition: Dict[str, Any], inputs: Optional[Dict[str, Any]], ctx: Cont
                 current = target
                 continue
 
+            path.add(current, started, "ok")
             if dbg is not None:
                 dbg.after(ctx, current, handle)
             if bdef.type == "core.end":

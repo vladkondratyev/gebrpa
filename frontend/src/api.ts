@@ -47,6 +47,9 @@ export type Process = {
   description: string;
   version: number;
   minutes_saved?: number;
+  folder?: string;
+  last_job?: { id: number; status: Job["status"]; at: string } | null;
+  next_run_at?: string | null;
   test_version?: number | null;
   prod_version?: number | null;
   level?: "corporate" | "personal";
@@ -72,6 +75,10 @@ export type Job = {
   robot_name: string | null;
   executed_by: string | null;
   source: string;
+  started_by?: string | null;
+  path?: { node: string; runs: number; ms: number; errors: number; status: "ok" | "error" | "cancelled" }[];
+  nodes?: Record<string, string>;
+  can_retry?: boolean;
   waiting?: { code: string; text: string; need_robot: boolean; tags?: string[] } | null;
   cancel_requested: boolean;
   created_at: string;
@@ -209,6 +216,26 @@ export function duration(a: string | null, b: string | null): string {
   const ms = (b ? new Date(b).getTime() : Date.now()) - new Date(a).getTime();
   const s = Math.max(0, Math.round(ms / 1000));
   return s < 60 ? `${s} с` : `${Math.floor(s / 60)} мин ${s % 60} с`;
+}
+
+/** Кто или что запустило процесс. */
+export const SOURCE_LABEL: Record<string, string> = {
+  manual: "вручную",
+  retry: "повтор",
+  schedule: "расписание",
+  trigger: "триггер",
+  queue: "очередь",
+  task: "решение сотрудника",
+  process: "другой процесс",
+  mcp: "ИИ-ассистент (MCP)",
+  debug: "отладка",
+  desktop: "на ПК сотрудника",
+};
+
+export function fmtMs(ms: number): string {
+  if (ms < 1000) return `${ms} мс`;
+  if (ms < 60_000) return `${(ms / 1000).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} с`;
+  return `${Math.floor(ms / 60_000)} мин ${Math.round((ms % 60_000) / 1000)} с`;
 }
 
 export const STATUS_LABEL: Record<string, string> = {

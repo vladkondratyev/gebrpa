@@ -84,6 +84,7 @@ class RemoteDebugSession:
                      "message": r.message} for r in rows]
         return {"id": self.id, "remote": True, "robot": self.robot, "job_id": self.job_id, "status": status,
                 "node": st.get("node"), "breakpoints": st.get("breakpoints", []), "variables": st.get("variables", {}),
+                "paused_error": st.get("paused_error") if status == "paused" else None, "can_jump": bool(st.get("can_jump")),
                 "trace": st.get("trace", []), "logs": logs, "log_count": total,
                 "error": j.error if j is not None and j.status in services.FINAL_STATUSES else None,
                 "failed_node": j.failed_node if j is not None else None,
@@ -100,7 +101,7 @@ def start(db: Any, who: Any, body: Any) -> RemoteDebugSession:
         raise HTTPException(409, f"Робот «{body.robot}» не на связи")
     sid = uuid.uuid4().hex[:12]
     definition = dict(body.definition)
-    definition["debug"] = {"session": sid, "breakpoints": list(body.breakpoints), "step": body.step,
+    definition["debug"] = {"session": sid, "breakpoints": list(body.breakpoints), "step": body.step, "pause_on_error": body.pause_on_error,
                            "sandbox": {k: v for k, v in (body.sandbox or {}).items() if v}, "mocks": body.mocks}
     name = "Отладка: " + (db.get(Process, body.process_id).name if body.process_id and db.get(Process, body.process_id)
                           else "процесс из дизайнера")
@@ -120,6 +121,8 @@ class SyncIn(BaseModel):
     trace: List[Dict[str, Any]] = []
     breakpoints: List[str] = []
     selector_fixes: List[Dict[str, Any]] = []
+    paused_error: Optional[str] = None
+    can_jump: bool = False
     results: List[Dict[str, Any]] = []
 
 

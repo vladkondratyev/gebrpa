@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, Definition, Job, Robot, STATUS_LABEL } from "./api";
+import { Icon } from "./icons";
 
 export function StatusBadge({ status }: { status: string }) {
   return <span className={`badge status-${status}`}>{STATUS_LABEL[status] || status}</span>;
@@ -41,6 +42,55 @@ export function usePolling<T>(load: () => Promise<T>, ms: number, deps: unknown[
     }
   };
   return { data, error, reload };
+}
+
+/** Меню «⋯». Рисуется поверх страницы, чтобы его не обрезали таблица и прокрутка. */
+export function Menu({ label, items }: { label: string; items: { text: string; onClick?: () => void; href?: string; danger?: boolean }[] }) {
+  const [at, setAt] = useState<{ top: number; right: number } | null>(null);
+  const box = useRef<HTMLSpanElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!at) return;
+    box.current?.querySelector<HTMLElement>(".menu a, .menu button")?.focus();
+    const close = (e: Event) => { if (!(e.target instanceof Node && box.current?.contains(e.target))) setAt(null); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setAt(null); button.current?.focus(); }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const all = [...(box.current?.querySelectorAll<HTMLElement>(".menu a, .menu button") || [])];
+      const i = all.indexOf(document.activeElement as HTMLElement) + (e.key === "ArrowDown" ? 1 : -1);
+      all[(i + all.length) % all.length]?.focus();
+    };
+    const hide = () => setAt(null);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+    };
+  }, [at]);
+  const open = () => {
+    const r = button.current!.getBoundingClientRect();
+    const height = items.length * 34 + 12;
+    setAt({ top: r.bottom + height > window.innerHeight ? r.top - height - 4 : r.bottom + 4, right: window.innerWidth - r.right });
+  };
+  return (
+    <span ref={box}>
+      <button ref={button} type="button" className="icon-button" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={!!at}
+              onClick={() => (at ? setAt(null) : open())}><Icon name="dots" /></button>
+      {at && (
+        <div className="menu" role="menu" style={at}>
+          {items.map((i) => i.href
+            ? <a key={i.text} role="menuitem" href={i.href} onClick={() => setAt(null)}>{i.text}</a>
+            : <button key={i.text} type="button" role="menuitem" className={i.danger ? "danger-item" : ""} onClick={() => { setAt(null); i.onClick?.(); }}>{i.text}</button>)}
+        </div>
+      )}
+    </span>
+  );
 }
 
 export function parseValue(raw: string): unknown {

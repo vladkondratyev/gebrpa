@@ -20,7 +20,7 @@ from .models import (
 )
 
 log = logging.getLogger("rpa.orchestrator")
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 
 ROBOT_ONLINE_SECONDS = 30      # робот онлайн, если heartbeat был не позже
 ROBOT_LOST_SECONDS = 120       # запуск падает, если его робот молчит дольше
@@ -139,8 +139,10 @@ def claim_job(db: Session, robot: Robot) -> Optional[Job]:
 
 
 def finish_job(db: Session, job: Job, status: str, error: Optional[str] = None,
-               outputs: Optional[Dict[str, Any]] = None, failed_node: Optional[str] = None) -> None:
+               outputs: Optional[Dict[str, Any]] = None, failed_node: Optional[str] = None,
+               path: Optional[List[Dict[str, Any]]] = None) -> None:
     job.status = status
+    job.path = path or None
     job.error = error
     job.outputs = outputs or {}
     job.failed_node = failed_node
@@ -152,6 +154,18 @@ def finish_job(db: Session, job: Job, status: str, error: Optional[str] = None,
     release_items(db, job.id)
     if status == "failed":
         notify_failure(job)
+
+
+def last_jobs(db: Session, where: Any) -> Dict[int, Dict[str, Any]]:
+    """Последний запуск каждого процесса (без отладки) — без чтения тяжёлых снимков процесса."""
+    ids = select(func.max(Job.id)).where(where, Job.source != "debug", Job.process_id.is_not(None)).group_by(Job.process_id)
+    rows = db.execute(select(Job.process_id, Job.id, Job.status, Job.created_at, Job.finished_at).where(Job.id.in_(ids)))
+    return {r.process_id: {"id": r.id, "status": r.status, "at": r.finished_at or r.created_at} for r in rows}
+
+
+def next_runs(db: Session) -> Dict[int, dt.datetime]:
+    return dict(db.execute(select(Schedule.process_id, func.min(Schedule.next_run_at)).where(
+        Schedule.enabled.is_(True), Schedule.next_run_at.is_not(None)).group_by(Schedule.process_id)).all())
 
 
 def next_run(cron: str, after: Optional[dt.datetime] = None) -> dt.datetime:

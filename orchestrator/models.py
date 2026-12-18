@@ -47,6 +47,7 @@ class Process(Base):
     level = Column(String(10), nullable=False, default="corporate")  # corporate | personal (робот сотрудника, см. access.py)
     owner = Column(String(200), nullable=True)
     desktop_version = Column(Integer, nullable=True)  # версия личного робота, разрешённая к запуску на компьютере владельца
+    folder = Column(String(100), nullable=True)  # папка в списке процессов
     stopped = Column(Text, nullable=True)  # администратор остановил личного робота: причина
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow)
@@ -90,7 +91,7 @@ class Job(Base):
     error = Column(Text, nullable=True)
     failed_node = Column(String(100), nullable=True)
     cancel_requested = Column(Boolean, default=False)
-    source = Column(String(50), default="manual")  # manual | schedule | api
+    source = Column(String(50), default="manual")  # manual | retry | schedule | trigger | queue | task | process | mcp | debug | desktop
     schedule_id = Column(Integer, nullable=True)
     queue_id = Column(Integer, nullable=True, index=True)  # запуск по триггеру очереди
     started_by = Column(String(200), nullable=True)
@@ -99,6 +100,7 @@ class Job(Base):
     finished_at = Column(DateTime, nullable=True)
     executed_by = Column(String(200), nullable=True)
     environment = Column(String(10), default="dev")  # dev | test | prod
+    path = Column(JSON, nullable=True)  # пройденные блоки со временем (присылает робот 0.15+)
     client_uid = Column(String(40), nullable=True, index=True)  # запуск на компьютере сотрудника: защита от повторной отправки
 
 
@@ -403,10 +405,10 @@ class DiscoveryLink(Base):
 _MIGRATIONS = {
     "processes": {"minutes_saved": "INTEGER DEFAULT 0", "test_version": "INTEGER", "prod_version": "INTEGER",
                   "level": "VARCHAR(10) NOT NULL DEFAULT 'corporate'", "owner": "VARCHAR(200)", "desktop_version": "INTEGER",
-                  "stopped": "TEXT"},
+                  "stopped": "TEXT", "folder": "VARCHAR(100)"},
     "discovery_events": {"kind": "VARCHAR(10) DEFAULT 'window'", "role": "VARCHAR(20) DEFAULT ''", "name": "VARCHAR(120) DEFAULT ''"},
     "jobs": {"queue_id": "INTEGER", "started_by": "VARCHAR(200)", "environment": "VARCHAR(10) DEFAULT 'dev'",
-             "client_uid": "VARCHAR(40)"},
+             "client_uid": "VARCHAR(40)", "path": "JSON"},
 }
 
 

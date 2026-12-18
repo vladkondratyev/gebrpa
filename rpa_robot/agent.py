@@ -15,7 +15,7 @@ import httpx
 
 from rpa_engine import Context, run_process
 
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 log = logging.getLogger("rpa.robot")
 
 
@@ -164,7 +164,7 @@ class Agent:
             try:
                 self.http.post(f"/api/agent/jobs/{job_id}/finish", json={
                     "status": result.status, "error": result.error,
-                    "outputs": result.outputs, "failed_node": result.failed_node,
+                    "outputs": result.outputs, "failed_node": result.failed_node, "path": result.path,
                 }).raise_for_status()
                 break
             except Exception as exc:
@@ -182,7 +182,8 @@ class DebugBridge(threading.Thread):
         from rpa_engine.debug import Debugger
 
         self.http, self.sid = http, debug["session"]
-        self.dbg = Debugger(set(debug.get("breakpoints") or []), bool(debug.get("step")))
+        self.dbg = Debugger(set(debug.get("breakpoints") or []), bool(debug.get("step")),
+                            bool(debug.get("pause_on_error")))
         ctx.debugger = self.dbg
         ctx.sandbox = dict(debug.get("sandbox") or {})
         ctx.mocks = dict(debug.get("mocks") or {})
@@ -197,7 +198,7 @@ class DebugBridge(threading.Thread):
         except RuntimeError:  # движок как раз меняет переменные — пришлём в следующий раз
             variables = {}
         return {"state": "finished" if final else d.state, "node": d.current, "variables": variables,
-                "trace": d.trace[-300:], "breakpoints": sorted(d.breakpoints),
+                "paused_error": d.paused_error, "can_jump": True, "trace": d.trace[-300:], "breakpoints": sorted(d.breakpoints),
                 "selector_fixes": list(getattr(self.ctx, "selector_fixes", []) or []), "results": self.results}
 
     def _handle(self, cmd: Dict[str, Any]) -> None:
@@ -206,8 +207,8 @@ class DebugBridge(threading.Thread):
         try:
             if "breakpoints" in cmd:
                 self.dbg.breakpoints = set(cmd["breakpoints"] or [])
-            if action in ("continue", "step", "stop"):
-                self.dbg.command(action)
+            if action in ("continue", "step", "stop", "jump", "run_from"):
+                self.dbg.command(action, cmd.get("node"), cmd.get("params"))
                 self.dbg.wait_running()
                 self.dbg.wait_paused(timeout=0.5)  # ответ — уже с новым местом паузы
             elif action == "eval":

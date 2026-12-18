@@ -61,7 +61,7 @@ def build_backup(db: Session, passphrase: str = "", who: str = "") -> bytes:
     procs = []
     for p in db.execute(select(Process).order_by(Process.id)).scalars():
         vers = db.execute(select(ProcessVersion).where(ProcessVersion.process_id == p.id).order_by(ProcessVersion.version)).scalars()
-        procs.append({"name": p.name, "description": p.description, "minutes_saved": p.minutes_saved or 0,
+        procs.append({"name": p.name, "description": p.description, "minutes_saved": p.minutes_saved or 0, "folder": p.folder,
                       "level": p.level, "owner": p.owner, "stopped": p.stopped,
                       "version": p.version, "test_version": p.test_version, "prod_version": p.prod_version,
                       "definition": p.definition,
@@ -143,7 +143,7 @@ def restore_backup(db: Session, archive: bytes, passphrase: str = "", overwrite_
         cur = db.execute(select(Process).where(Process.name == p["name"])).scalar_one_or_none()
         if cur is None:
             cur = Process(name=p["name"], description=p.get("description", ""), definition=p["definition"],
-                          version=p.get("version", 1), minutes_saved=p.get("minutes_saved", 0),
+                          version=p.get("version", 1), minutes_saved=p.get("minutes_saved", 0), folder=p.get("folder"),
                           test_version=p.get("test_version"), prod_version=p.get("prod_version"),
                           level=p.get("level") or "corporate", owner=p.get("owner"), stopped=p.get("stopped"))
             db.add(cur)
